@@ -1,17 +1,21 @@
-<!-- Lanyard: a cord meeting at a tag. Drawn inside the 66dp adaptive-icon safe zone. -->
+<!-- Lanyard: a phone on a neck strap with a mouse pointer on its screen. Drawn inside the 66dp adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M39,30.25 L54,56.5 L69,30.25"/>
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M49,56.5 h10 a5,5 0 0 1 5,5 v12.5 a5,5 0 0 1 -5,5 h-10 a5,5 0 0 1 -5,-5 v-12.5 a5,5 0 0 1 5,-5z M51.125,61.5 h5.75 a1.5,1.5 0 0 1 0,3 h-5.75 a1.5,1.5 0 0 1 0,-3z"/>
+    <group android:scaleX="0.14" android:scaleY="0.14" android:translateX="18.16" android:translateY="12.5">
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="44"
+            android:pathData="M142,-120 V-10 C142,74 210,84 238,146"/>
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="44"
+            android:pathData="M370,-120 V-10 C370,74 302,84 274,146"/>
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M192,164 h128 a46,46 0 0 1 46,46 v216 a46,46 0 0 1 -46,46 h-128 a46,46 0 0 1 -46,-46 v-216 a46,46 0 0 1 46,-46z M206.00,232.00 L206.00,377.20 L242.30,345.30 L265.40,399.20 L294.00,387.10 L270.90,334.30 L318.20,334.30z"/>
+    </group>
 </vector>
