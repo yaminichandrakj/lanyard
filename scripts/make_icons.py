@@ -1,6 +1,6 @@
 """Draws the Lanyard icon and writes every size and format the apps use.
 
-Run it after changing the drawing:  python scripts/make_icons.py [output_dir_for_the_website]
+Run it after changing the drawing:  python scripts/make_icons.py [website_icon_folder]
 Needs PySide6-Essentials and pillow, both already in pc_server/requirements.txt.
 
   pc_server/icon.svg, icon.png, icon.ico      Windows app, tray and taskbar
@@ -46,7 +46,7 @@ def _stops(stops):
     return "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in stops)
 
 
-def svg(small=False, tile=False):
+def svg(small=False, tile=False, corner=0):
     """small drops the fine detail that turns to mush at 16-24 px. tile adds a solid background."""
     x, y, w, h, r = BADGE
     strap = 56 if small else 50
@@ -70,7 +70,7 @@ def svg(small=False, tile=False):
         ]
     body = "".join(art)
     if tile:
-        body = f'<rect width="512" height="512" fill="url(#t)"/><g transform="translate(31 31) scale(0.88)">{body}</g>'
+        body = f'<rect width="512" height="512" rx="{corner}" fill="url(#t)"/><g transform="translate(31 31) scale(0.88)">{body}</g>'
     user = 'gradientUnits="userSpaceOnUse"'
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs>'
@@ -168,8 +168,9 @@ def main():
         (RES / name).write_text(text, encoding="utf-8", newline="\n")
     if len(sys.argv) > 1:
         site = Path(sys.argv[1])
-        (site / "lanyard.svg").write_text(svg() + "\n", encoding="utf-8", newline="\n")
-        icon(256).save(site / "lanyard.png", optimize=True)
+        rounded_tile = svg(tile=True, corner=116)  # every app on the website sits on a rounded tile
+        (site / "lanyard.svg").write_text(rounded_tile + "\n", encoding="utf-8", newline="\n")
+        render(rounded_tile, 256).save(site / "lanyard.png", optimize=True)
 
 
 if __name__ == "__main__":
