@@ -109,7 +109,7 @@ GITHUB_REPOSITORY = "yaminichandrakj/lanyard"
 COMPANION_EXE_NAME = "Lanyard-Companion.exe"
 # Releases up to v1.9.0 shipped the companion under its old name.
 LEGACY_COMPANION_EXE_NAMES = ("BT-Mouse-Companion.exe",)
-MAX_COMPANION_UPDATE_BYTES = 180 * 1024 * 1024
+MAX_COMPANION_UPDATE_BYTES = 400 * 1024 * 1024
 COMPANION_UPDATE_ERROR_LOG = Path(tempfile.gettempdir()) / "btmouse-update-error.log"
 COMPANION_UPDATE_STEP_LOG = Path(tempfile.gettempdir()) / "btmouse-update.log"
 
