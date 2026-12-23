@@ -104,7 +104,7 @@ from server import (
     get_btmouse_media_dirs,
 )
 
-APP_VERSION = "1.9.8"
+APP_VERSION = "1.9.9"
 GITHUB_REPOSITORY = "yaminichandrakj/lanyard"
 COMPANION_EXE_NAME = "Lanyard-Companion.exe"
 # Releases up to v1.9.0 shipped the companion under its old name.
@@ -885,10 +885,11 @@ class CompanionApp(QMainWindow):
 
         self.icon_path = get_asset_path("icon.ico")
         self.icon_png_path = get_asset_path("icon.png")
-        if os.path.exists(self.icon_png_path):
-            self.setWindowIcon(QIcon(self.icon_png_path))
-        elif os.path.exists(self.icon_path):
-            self.setWindowIcon(QIcon(self.icon_path))
+        # The .ico has a version drawn for each small size; the .png is one large picture.
+        self.app_icon = QIcon(self.icon_path)
+        if not self.app_icon.availableSizes():
+            self.app_icon = QIcon(self.icon_png_path)
+        self.setWindowIcon(self.app_icon)
 
         load_ui_fonts()
         self.setStyleSheet(FLUENT_QSS + self._checkmark_qss())
@@ -1121,12 +1122,9 @@ class CompanionApp(QMainWindow):
         brand = QHBoxLayout()
         brand.setContentsMargins(10, 4, 10, 18)
         brand.setSpacing(10)
-        logo_path = get_asset_path("icon.png")
-        if os.path.exists(logo_path):
+        if not self.app_icon.isNull():
             lbl_logo = QLabel()
-            lbl_logo.setPixmap(
-                QPixmap(logo_path).scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            )
+            lbl_logo.setPixmap(self.app_icon.pixmap(QSize(28, 28), self.devicePixelRatio()))
             brand.addWidget(lbl_logo)
         lbl_title = QLabel("Lanyard")
         lbl_title.setStyleSheet("font-size: 16px; font-weight: 600;")
@@ -1969,10 +1967,7 @@ class CompanionApp(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray_icon = QSystemTrayIcon(self)
-        if os.path.exists(self.icon_png_path):
-            self.tray_icon.setIcon(QIcon(self.icon_png_path))
-        elif os.path.exists(self.icon_path):
-            self.tray_icon.setIcon(QIcon(self.icon_path))
+        self.tray_icon.setIcon(self.app_icon)
 
         menu = QMenu()
         menu.setStyleSheet(

@@ -1,19 +1,19 @@
-<!-- Lanyard mark for the status bar. -->
+<!-- Lanyard: a phone worn as a badge on a neck strap. Written by scripts/make_icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:pathData="M6.5,0.5 C6.5,4.5 9.8,4.5 11.2,8"/>
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:pathData="M17.5,0.5 C17.5,4.5 14.2,4.5 12.8,8"/>
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M8.9,7.5 h6.2 a2.4,2.4 0 0 1 2.4,2.4 v11.2 a2.4,2.4 0 0 1 -2.4,2.4 h-6.2 a2.4,2.4 0 0 1 -2.4,-2.4 v-11.2 a2.4,2.4 0 0 1 2.4,-2.4z M9.30,10.60 L9.30,19.18 L11.45,17.30 L12.81,20.48 L14.50,19.77 L13.14,16.64 L15.93,16.64z"/>
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+        <path
+            android:pathData="M256,41 C160,41 104,58 104,92 C104,126 190,150 262,226"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="50"/>
+        <path
+            android:pathData="M256,41 C352,41 408,58 408,92 C408,126 322,150 250,226"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="50"/>
+        <path
+            android:pathData="M172,206 h168 a66,66 0 0 1 66,66 v158 a66,66 0 0 1 -66,66 h-168 a66,66 0 0 1 -66,-66 v-158 a66,66 0 0 1 66,-66 z M184,250 V468 L249,411 H346 Z"
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"/>
 </vector>

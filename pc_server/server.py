@@ -27,6 +27,33 @@ from pathlib import Path
 from ecosystem import Ecosystem
 from secure import SessionStore
 import unlock as phone_unlock
+import hardware_metrics
+
+# Disk and GPU load is only read while a phone is asking for it. The PC page asks every 2.5 s.
+STATS_IDLE_SECONDS = 12.0
+STATS_SAMPLE_SECONDS = 2.0
+
+
+def preload_numpy():
+    """Load numpy with a single maths thread, before OpenCV loads it with one per CPU core.
+
+    Each of those threads reserves about 30 MB (490 MB on a 16-thread PC) and Lanyard never uses
+    them. The setting is put back at once so apps launched from the phone don't inherit it.
+    """
+    if "numpy" in sys.modules:
+        return
+    name = "OPENBLAS_NUM_THREADS"
+    previous = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        pass
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
 
 
 def _pairing_pin_config_path():
@@ -2998,9 +3025,10 @@ class Server:
         self._recording_download_names = {}
         self._recording_download_owners = {}
         self._hardware_metrics_lock = threading.Lock()
-        self._hardware_metrics = {"disk_activity": -1.0, "gpus": [], "npu": -1.0}
-        self._performance_sampler_running = False
-        self._performance_sampler_thread = None
+        self._hardware_metrics = dict(hardware_metrics.UNKNOWN)
+        self._stats_wanted = threading.Event()
+        self._stats_wanted_at = 0.0
+        self._performance_sampler_stop = None
         self._camera_stream_owner = None
         self._camera_stream_owner_lock = threading.Lock()
         self._media_operation_lock = threading.Lock()
@@ -3024,6 +3052,7 @@ class Server:
                                                on_client_callback=self._on_ws_client, auth_token=self.auth_token)
 
         # Camera & Audio Managers
+        preload_numpy()
         self.camera_manager = CameraManager()
         self.audio_manager = AudioManager()
         self.live_audio_manager = LiveAudioManager(self.audio_manager.recordings_dir)
@@ -3594,7 +3623,7 @@ class Server:
                     "type": "connect_ack",
                     "success": True,
                     "server_name": socket.gethostname(),
-                    "version": "1.9.8"
+                    "version": "1.9.9"
                 }
             else:
                 self._record_auth_failure(addr)
@@ -4953,101 +4982,58 @@ class Server:
                 stats["power_plugged"] = bool(battery.power_plugged)
         except Exception:
             pass
+        self._stats_wanted_at = time.monotonic()
+        self._stats_wanted.set()
         with self._hardware_metrics_lock:
             stats.update(self._hardware_metrics)
         return stats
 
     def _start_performance_sampler(self):
-        if not IS_WINDOWS or (self._performance_sampler_thread and self._performance_sampler_thread.is_alive()):
-            return
-        self._performance_sampler_running = True
-
-        def _run():
-            while self.running and self._performance_sampler_running:
-                metrics = self._collect_windows_performance_metrics()
-                if metrics is not None:
-                    with self._hardware_metrics_lock:
-                        self._hardware_metrics = metrics
-                for _ in range(20):
-                    if not self.running or not self._performance_sampler_running:
-                        break
-                    time.sleep(0.1)
-
-        self._performance_sampler_thread = threading.Thread(target=_run, name="HardwareMetricSampler", daemon=True)
-        self._performance_sampler_thread.start()
-
-    @staticmethod
-    def _collect_windows_performance_metrics():
         if not IS_WINDOWS:
-            return None
-        script = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$disk = -1.0
-$gpu = @()
-$adapters = @()
-try {
-  $paths = @('\PhysicalDisk(_Total)\% Disk Time', '\GPU Engine(*)\Utilization Percentage')
-  $samples = Get-Counter -Counter $paths -SampleInterval 1 -MaxSamples 2
-  $counters = @($samples[-1].CounterSamples)
-  $diskSample = $counters | Where-Object { $_.Path -like '*PhysicalDisk*' } | Select-Object -Last 1
-  if ($diskSample) { $disk = [math]::Min(100, [math]::Max(0, [double]$diskSample.CookedValue)) }
-  $gpu = @($counters | Where-Object { $_.Path -like '*GPU Engine*' } | Select-Object Path, CookedValue)
-} catch {}
-try { $adapters = @(Get-CimInstance -ClassName Win32_VideoController | ForEach-Object { $_.Name }) } catch {}
-[pscustomobject]@{ disk_activity = $disk; gpu_samples = $gpu; adapters = $adapters } | ConvertTo-Json -Compress -Depth 5
-"""
+            return
+        self._stop_performance_sampler()
+        stop = self._performance_sampler_stop = threading.Event()
+        threading.Thread(target=self._sample_performance, args=(stop,), name="HardwareMetricSampler",
+                         daemon=True).start()
+
+    def _stop_performance_sampler(self):
+        if self._performance_sampler_stop:
+            self._performance_sampler_stop.set()
+            self._stats_wanted.set()  # wakes a sleeping sampler so it can end
+
+    def _sample_performance(self, stop):
+        """Reads disk and GPU load while a phone is showing them, and sleeps the rest of the time."""
+        counters = None
         try:
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, text=True, timeout=15, creationflags=flags,
-            )
-            if result.returncode != 0 or not result.stdout.strip():
-                return None
-            payload = json.loads(result.stdout.strip().splitlines()[-1])
-            return Server._parse_windows_performance_payload(payload)
+            while not stop.is_set():
+                if time.monotonic() - self._stats_wanted_at > STATS_IDLE_SECONDS:
+                    if counters:
+                        counters.close()
+                        counters = None
+                        self._set_hardware_metrics(dict(hardware_metrics.UNKNOWN))
+                    self._stats_wanted.clear()
+                    # A request may have landed just before clear(); only sleep if none did.
+                    if not stop.is_set() and time.monotonic() - self._stats_wanted_at > STATS_IDLE_SECONDS:
+                        self._stats_wanted.wait()
+                    continue
+                if counters is None:
+                    counters = hardware_metrics.HardwareMetrics()
+                    counters.read()  # the starting point the next reading is compared with
+                    stop.wait(0.5)
+                metrics = counters.read()
+                if metrics is not None:
+                    self._set_hardware_metrics(metrics)
+                stop.wait(STATS_SAMPLE_SECONDS)
         except Exception as exc:
             print(f"[-] Windows hardware metrics unavailable: {exc}")
-            return None
+            self._set_hardware_metrics(dict(hardware_metrics.UNKNOWN))
+        finally:
+            if counters:
+                counters.close()
 
-    @staticmethod
-    def _parse_windows_performance_payload(payload):
-        adapter_names = payload.get("adapters") or []
-        if isinstance(adapter_names, str):
-            adapter_names = [adapter_names]
-        gpu_samples = payload.get("gpu_samples") or []
-        if isinstance(gpu_samples, dict):
-            gpu_samples = [gpu_samples]
-        engines = {}
-        for sample in gpu_samples:
-            path = str(sample.get("Path", ""))
-            match = re.search(r"phys_(\d+).*?engtype_([^\\)]+)", path, re.IGNORECASE)
-            if not match:
-                continue
-            adapter_index = int(match.group(1))
-            engine_type = match.group(2).split("_")[0]
-            utilization = max(0.0, min(100.0, float(sample.get("CookedValue", 0.0))))
-            by_engine = engines.setdefault(adapter_index, {})
-            by_engine[engine_type] = min(100.0, by_engine.get(engine_type, 0.0) + utilization)
-
-        gpus = []
-        count = max(len(adapter_names), (max(engines) + 1) if engines else 0)
-        for index in range(count):
-            name = str(adapter_names[index]) if index < len(adapter_names) else f"GPU {index}"
-            by_engine = engines.get(index, {})
-            peak_engine = max(by_engine, key=by_engine.get) if by_engine else ""
-            utilization = round(by_engine.get(peak_engine, -1.0), 1) if peak_engine else -1.0
-            gpus.append({"index": index, "name": name, "utilization": utilization, "engine": peak_engine})
-        raw_disk_activity = payload.get("disk_activity", -1.0)
-        disk_activity = float(raw_disk_activity) if raw_disk_activity not in (None, "") else -1.0
-        return {
-            "disk_activity": round(max(0.0, min(100.0, disk_activity)), 1) if disk_activity >= 0 else -1.0,
-            "gpus": gpus,
-            # Windows Task Manager exposes NPU data through its neural-processing
-            # diagnostics, but those counters are not the GPU Engine counters used
-            # here. Don't infer NPU load from a GPU or adapter name.
-            "npu": -1.0,
-        }
+    def _set_hardware_metrics(self, metrics):
+        with self._hardware_metrics_lock:
+            self._hardware_metrics = metrics
 
     def _kill_process(self, pid):
         try:
@@ -5283,7 +5269,7 @@ try { $adapters = @(Get-CimInstance -ClassName Win32_VideoController | ForEach-O
 
     def stop(self):
         self.running = False
-        self._performance_sampler_running = False
+        self._stop_performance_sampler()
         with self._recording_download_lock:
             for cancel in self._recording_download_cancels.values():
                 cancel.set()

@@ -1,0 +1,4 @@
+#include <windows.h>
+
+// Drawn by scripts/make_icons.py.
+101 BITMAP "tile.bmp"
