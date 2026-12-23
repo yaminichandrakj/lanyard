@@ -1,9 +1,17 @@
+<!-- Lanyard: a phone worn as a badge on a neck strap. Written by scripts/make_icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#000000"
-        android:pathData="M0,0h108v108h-108z"/>
+        <path
+            android:pathData="M0,0h108v108h-108z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
+                    <item android:offset="0" android:color="#16386F"/>
+                    <item android:offset="1" android:color="#081429"/>
+                </gradient>
+            </aapt:attr>
+        </path>
 </vector>

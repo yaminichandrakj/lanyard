@@ -1,35 +1,51 @@
-<!-- Lanyard: a phone on a neck strap with a mouse pointer on its screen. Drawn inside the 66dp adaptive-icon safe zone. -->
+<!-- Lanyard: a phone worn as a badge on a neck strap. Written by scripts/make_icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group android:scaleX="0.14" android:scaleY="0.14" android:translateX="18.16" android:translateY="12.5">
+    <group android:scaleX="0.125" android:scaleY="0.125" android:translateX="22" android:translateY="22">
         <path
-            android:strokeColor="#FF0B6FA6"
-            android:strokeWidth="50"
-            android:pathData="M142,-120 V-10 C142,74 210,84 238,146"/>
-        <path
-            android:strokeColor="#FF22B8EA"
-            android:strokeWidth="50"
-            android:pathData="M370,-120 V-10 C370,74 302,84 274,146"/>
-        <path
-            android:fillColor="#FFAEB6C2"
-            android:pathData="M221,126 h70 a13,13 0 0 1 13,13 v16 a13,13 0 0 1 -13,13 h-70 a13,13 0 0 1 -13,-13 v-16 a13,13 0 0 1 13,-13z"/>
-        <path
-            android:fillColor="#FFF4F6F9"
-            android:pathData="M192,164 h128 a46,46 0 0 1 46,46 v216 a46,46 0 0 1 -46,46 h-128 a46,46 0 0 1 -46,-46 v-216 a46,46 0 0 1 46,-46z"/>
-        <path
-            android:fillColor="#FF0B0C0E"
-            android:pathData="M228.5,181 h55 a6.5,6.5 0 0 1 6.5,6.5 v0 a6.5,6.5 0 0 1 -6.5,6.5 h-55 a6.5,6.5 0 0 1 -6.5,-6.5 v-0 a6.5,6.5 0 0 1 6.5,-6.5z"/>
-        <path android:pathData="M192,208 h128 a26,26 0 0 1 26,26 v192 a26,26 0 0 1 -26,26 h-128 a26,26 0 0 1 -26,-26 v-192 a26,26 0 0 1 26,-26z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="0" android:startY="208" android:endX="0" android:endY="452" android:startColor="#FF2AD2FF" android:endColor="#FF0A7FD0"/>
+            android:pathData="M256,41 C160,41 104,58 104,92 C104,126 190,150 262,226"
+            android:strokeWidth="50">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="80" android:startY="0" android:endX="432" android:endY="0">
+                    <item android:offset="0" android:color="#0B4FC4"/>
+                    <item android:offset="0.5" android:color="#1682EE"/>
+                    <item android:offset="1" android:color="#45D2FF"/>
+                </gradient>
             </aapt:attr>
         </path>
         <path
+            android:pathData="M256,41 C352,41 408,58 408,92 C408,126 322,150 250,226"
+            android:strokeWidth="50">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="80" android:startY="0" android:endX="432" android:endY="0">
+                    <item android:offset="0" android:color="#0B4FC4"/>
+                    <item android:offset="0.5" android:color="#1682EE"/>
+                    <item android:offset="1" android:color="#45D2FF"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M172,206 h168 a66,66 0 0 1 66,66 v158 a66,66 0 0 1 -66,66 h-168 a66,66 0 0 1 -66,-66 v-158 a66,66 0 0 1 66,-66 z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="106" android:startY="206" android:endX="406" android:endY="496">
+                    <item android:offset="0" android:color="#53DBFF"/>
+                    <item android:offset="0.48" android:color="#1B8DF6"/>
+                    <item android:offset="1" android:color="#3B4FE0"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M224,180 h64 a22,22 0 0 1 22,22 v10 a22,22 0 0 1 -22,22 h-64 a22,22 0 0 1 -22,-22 v-10 a22,22 0 0 1 22,-22 z"
+            android:fillColor="#FFF1F7FD"/>
+        <path
+            android:pathData="M204,288 V438 L246,400 H308 Z"
             android:fillColor="#FFFFFFFF"
-            android:pathData="M213.00,262.00 L213.00,390.70 L245.18,362.43 L265.65,410.20 L291.00,399.48 L270.52,352.68 L312.45,352.68z"/>
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="22"
+            android:strokeLineJoin="round"/>
     </group>
 </vector>

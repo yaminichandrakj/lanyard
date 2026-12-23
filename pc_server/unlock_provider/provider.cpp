@@ -188,43 +188,12 @@ HRESULT PackIdentity(const std::wstring& qualified, const std::wstring& password
     return hr;
 }
 
-// The sign-in option icon: a rounded teal tile with a white "L".
+// The sign-in option icon: Lanyard's own, compiled in from tile.bmp. LogonUI frees each copy.
+constexpr WORD kTileBitmap = 101;
+
 HBITMAP MakeTileBitmap() {
-    const int n = 128;
-    BITMAPINFO info = {};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = n;
-    info.bmiHeader.biHeight = -n;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc) return nullptr;
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap) {
-        DeleteDC(dc);
-        return nullptr;
-    }
-    HGDIOBJ old = SelectObject(dc, bitmap);
-    RECT all = {0, 0, n, n};
-    HBRUSH bg = CreateSolidBrush(RGB(0x1F, 0x8A, 0x78));
-    FillRect(dc, &all, bg);
-    DeleteObject(bg);
-    HFONT font = CreateFontW(84, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(0xFF, 0xFF, 0xFF));
-    DrawTextW(dc, L"L", 1, &all, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    // GDI leaves alpha at zero; make every pixel opaque.
-    auto* px = static_cast<DWORD*>(bits);
-    for (int i = 0; i < n * n; ++i) px[i] |= 0xFF000000;
-    return bitmap;
+    return static_cast<HBITMAP>(
+        LoadImageW(g_module, MAKEINTRESOURCEW(kTileBitmap), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
 }
 
 bool SameText(const std::wstring& a, const std::wstring& b) {

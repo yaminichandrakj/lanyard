@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 # These tests cover the PIN-era protocol; test_group.py covers device groups.
@@ -37,38 +38,110 @@ class ServerProtocolTests(unittest.TestCase):
         instance.keyboard = Mock()
         return instance
 
-    def test_windows_performance_payload_groups_gpu_engines_and_keeps_npu_unknown(self):
-        payload = {
-            "disk_activity": 42.36,
-            "adapters": ["Intel Graphics", "NVIDIA GeForce"],
-            "gpu_samples": [
-                {"Path": r"\\PC\GPU Engine(pid_1_luid_0x0_phys_0_eng_0_engtype_3D)\Utilization Percentage", "CookedValue": 22.0},
-                {"Path": r"\\PC\GPU Engine(pid_1_luid_0x0_phys_0_eng_1_engtype_Copy)\Utilization Percentage", "CookedValue": 70.0},
-                {"Path": r"\\PC\GPU Engine(pid_1_luid_0x0_phys_1_eng_0_engtype_3D)\Utilization Percentage", "CookedValue": 31.2},
-                {"Path": r"\\PC\GPU Engine(pid_2_luid_0x0_phys_1_eng_2_engtype_3D)\Utilization Percentage", "CookedValue": 12.0},
-                {"Path": r"\\PC\GPU Engine(pid_1_luid_0x0_phys_1_eng_1_engtype_VideoDecode)\Utilization Percentage", "CookedValue": 8.0},
-            ],
-        }
-
-        metrics = server.Server._parse_windows_performance_payload(payload)
+    def test_gpu_load_goes_to_the_card_it_belongs_to(self):
+        # Both cards are "phys_0" on a laptop with two GPUs; only the LUID tells them apart.
+        metrics = server.hardware_metrics.summarize(42.36, [
+            ("pid_1_luid_0x00000000_0x00016552_phys_0_eng_0_engtype_3D", 22.0),
+            ("pid_1_luid_0x00000000_0x00016552_phys_0_eng_1_engtype_Copy", 70.0),
+            ("pid_1_luid_0x00000000_0x00018535_phys_0_eng_0_engtype_3D", 31.2),
+            ("pid_2_luid_0x00000000_0x00018535_phys_0_eng_2_engtype_3D", 12.0),
+            ("pid_1_luid_0x00000000_0x00018535_phys_0_eng_1_engtype_VideoDecode", 8.0),
+            ("pid_1_luid_0x00000000_0x000185AB_phys_0_eng_0_engtype_3D", 99.0),
+        ], [{"name": "AMD Radeon", "luid": (0, 0x16552)}, {"name": "NVIDIA GeForce", "luid": (0, 0x18535)}])
 
         self.assertEqual(metrics["disk_activity"], 42.4)
         self.assertEqual(metrics["gpus"], [
-            {"index": 0, "name": "Intel Graphics", "utilization": 70.0, "engine": "Copy"},
+            {"index": 0, "name": "AMD Radeon", "utilization": 70.0, "engine": "Copy"},
             {"index": 1, "name": "NVIDIA GeForce", "utilization": 43.2, "engine": "3D"},
         ])
         self.assertEqual(metrics["npu"], -1.0)
 
-    def test_windows_performance_payload_handles_single_counter_and_missing_values(self):
-        metrics = server.Server._parse_windows_performance_payload({
-            "disk_activity": -1,
-            "adapters": "Integrated GPU",
-            "gpu_samples": {"Path": r"\\PC\GPU Engine(pid_1_luid_0x0_phys_0_eng_0_engtype_3D)\Utilization Percentage", "CookedValue": 140},
-        })
+    def test_hardware_load_handles_missing_and_out_of_range_values(self):
+        cards = [{"name": "Integrated GPU", "luid": (0, 1)}, {"name": "", "luid": (0, 2)}]
+        metrics = server.hardware_metrics.summarize(
+            None, [("pid_1_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_3D", 140), ("not a gpu", 5)], cards)
 
         self.assertEqual(metrics["disk_activity"], -1.0)
         self.assertEqual(metrics["gpus"][0]["utilization"], 100.0)
-        self.assertEqual(metrics["npu"], -1.0)
+        self.assertEqual(metrics["gpus"][1], {"index": 1, "name": "GPU 1", "utilization": -1.0, "engine": ""})
+
+    def test_hardware_is_only_sampled_while_a_phone_asks(self):
+        instance = self.make_server()
+        instance._hardware_metrics_lock = threading.Lock()
+        instance._hardware_metrics = dict(server.hardware_metrics.UNKNOWN)
+        instance._stats_wanted = threading.Event()
+        instance._stats_wanted_at = -1000.0
+        instance._performance_sampler_stop = None
+        reading = {"disk_activity": 5.0, "gpus": [], "npu": -1.0}
+        opened = []
+
+        class FakeCounters:
+            def __init__(self):
+                self.closed = False
+                opened.append(self)
+
+            def read(self):
+                return reading
+
+            def close(self):
+                self.closed = True
+
+        def wait_for(check):
+            deadline = time.monotonic() + 5
+            while not check() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(check())
+
+        with patch.object(server, "IS_WINDOWS", True), \
+                patch.object(server.hardware_metrics, "HardwareMetrics", FakeCounters), \
+                patch.object(server, "STATS_IDLE_SECONDS", 0.3), patch.object(server, "STATS_SAMPLE_SECONDS", 0.02):
+            before = set(threading.enumerate())
+            instance._start_performance_sampler()
+            sampler = next(t for t in threading.enumerate() if t not in before)
+            try:
+                time.sleep(0.2)
+                self.assertEqual(opened, [])  # nobody asked, so nothing was read
+
+                instance._stats_wanted_at = time.monotonic() + 0.6  # keep asking for a moment
+                instance._stats_wanted.set()
+                wait_for(lambda: instance._hardware_metrics == reading)
+                wait_for(lambda: opened[0].closed)
+                wait_for(lambda: instance._hardware_metrics == server.hardware_metrics.UNKNOWN)
+                self.assertEqual(len(opened), 1)
+            finally:
+                instance._stop_performance_sampler()
+                sampler.join(timeout=5)
+            self.assertFalse(sampler.is_alive())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows counters")
+    def test_windows_counters_can_be_read(self):
+        counters = server.hardware_metrics.HardwareMetrics()
+        try:
+            self.assertIsNone(counters.read())
+            time.sleep(0.2)
+            metrics = counters.read()
+        finally:
+            counters.close()
+        self.assertEqual(set(metrics), {"disk_activity", "gpus", "npu"})
+
+    def test_numpy_loads_with_one_thread_and_the_setting_does_not_leak(self):
+        during_import = []
+
+        def fake_import(name, *args, **kwargs):
+            during_import.append((name, os.environ.get("OPENBLAS_NUM_THREADS")))
+            raise ImportError(name)
+
+        for before in (None, "8"):
+            with patch.dict(os.environ), patch.dict(sys.modules):
+                os.environ.pop("OPENBLAS_NUM_THREADS", None)
+                if before:
+                    os.environ["OPENBLAS_NUM_THREADS"] = before
+                sys.modules.pop("numpy", None)
+                with patch("builtins.__import__", side_effect=fake_import):
+                    server.preload_numpy()
+                # Apps launched from the phone inherit this environment.
+                self.assertEqual(os.environ.get("OPENBLAS_NUM_THREADS"), before)
+        self.assertEqual(during_import, [("numpy", "1"), ("numpy", "1")])
 
     def test_udp_connect_requires_pin_and_returns_ack(self):
         instance = self.make_server()
@@ -877,7 +950,7 @@ class V1317ArchitectureAndFailoverTests(unittest.TestCase):
     def test_qt_native_companion_architecture_present(self):
         import app_gui
         gui_source = (Path(__file__).parent / "app_gui.py").read_text(encoding="utf-8")
-        self.assertEqual(app_gui.APP_VERSION, "1.9.8")
+        self.assertEqual(app_gui.APP_VERSION, "1.9.9")
         self.assertIn("from PySide6.QtWidgets import", gui_source)
         self.assertNotIn("QTimer.singleShot(0,", gui_source)
         self.assertIn("FullscreenVideoWindow", gui_source)
@@ -1058,7 +1131,7 @@ class CompanionUpdateScriptTests(unittest.TestCase):
             wait_pids=(1,), target=r"C:\d\Lanyard-Companion.exe", current=r"C:\d\BT-Mouse-Companion.exe",
             staged=r"C:\t\new.exe", replacement=r"C:\d\.new.exe", backup=r"C:\d\.backup.exe",
             ready_marker=r"C:\t\ready.txt", error_log=r"C:\t\err.log", step_log=r"C:\t\steps.log",
-            expected_version="1.9.8",
+            expected_version="1.9.9",
         )
         self.assertIn(r"$current = 'C:\d\BT-Mouse-Companion.exe'", script)
         self.assertIn("Move-Item -LiteralPath $replacement -Destination $target -Force", script)
@@ -1162,7 +1235,7 @@ class LockStateTests(unittest.TestCase):
         instance = object.__new__(server.Server)
         instance._hardware_metrics_lock = threading.Lock()
         instance._hardware_metrics = {"disk_activity": -1.0, "gpus": [], "npu": -1.0}
-        instance._performance_sampler_running = True
+        instance._stats_wanted = threading.Event()
         with patch.object(server, "is_workstation_locked", return_value=True):
             self.assertTrue(instance._get_system_stats()["locked"])
         with patch.object(server, "is_workstation_locked", return_value=None):

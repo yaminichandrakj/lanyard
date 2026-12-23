@@ -38,7 +38,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m pip install --quiet pynacl PySide6-Essentials
-          python -m py_compile server.py app_gui.py ecosystem.py sync.py devices_page.py streams.py library.py secure.py group.py gallery_view.py
+          python -m py_compile server.py app_gui.py ecosystem.py sync.py devices_page.py streams.py library.py secure.py group.py gallery_view.py hardware_metrics.py
           python -m unittest -v test_server.py test_ecosystem.py test_group.py test_gallery_view.py
 
       - name: Set up JDK 17
