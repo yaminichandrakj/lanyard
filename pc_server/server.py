@@ -3648,7 +3648,7 @@ class Server:
                     "type": "connect_ack",
                     "success": True,
                     "server_name": socket.gethostname(),
-                    "version": "1.9.9"
+                    "version": "1.9.10"
                 }
             else:
                 self._record_auth_failure(addr)
