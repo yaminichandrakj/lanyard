@@ -121,6 +121,8 @@ class BluetoothRfcommManager(
     private val gson = Gson()
     /** Set by the coordinator: the pairing PIN that authenticates the encryption handshake. */
     var pinSupplier: () -> String = { "" }
+    /** Set by the coordinator: saves how to reach the PC over the internet. */
+    var onInternetInfo: (InternetInfo) -> Unit = {}
     private val secure = SecureTransport { pinSupplier() }
 
     init {
@@ -284,6 +286,10 @@ class BluetoothRfcommManager(
                 // The PC lost our session (it restarted): exchange keys again.
                 secure.reset()
                 secure.begin()?.let { sendJson(it, includeSeq = false) }
+                return
+            }
+            InternetInfo.parse(root)?.let { info ->
+                if (parsed.has("enc")) onInternetInfo(info)
                 return
             }
             if (com.btmouse.app.ecosystem.Ecosystem.handleIncoming(root)) return

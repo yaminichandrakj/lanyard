@@ -73,6 +73,37 @@ class SettingsRepository(context: Context) {
     private val _rvWorker = MutableStateFlow(prefs.getString(KEY_RV_WORKER, "") ?: "")
     val rvWorker: StateFlow<String> = _rvWorker.asStateFlow()
 
+    // The PC's last known internet address, used when the lookup above can't be asked.
+    private val _tunnelUrl = MutableStateFlow(prefs.getString(KEY_TUNNEL_URL, "") ?: "")
+    val tunnelUrl: StateFlow<String> = _tunnelUrl.asStateFlow()
+
+    /** False once the PC said its Internet access switch is off. */
+    private val _pcInternetOn = MutableStateFlow(prefs.getBoolean(KEY_PC_INTERNET_ON, true))
+    val pcInternetOn: StateFlow<Boolean> = _pcInternetOn.asStateFlow()
+
+    fun setTunnelUrl(url: String) {
+        if (url == _tunnelUrl.value) return
+        _tunnelUrl.value = url
+        prefs.edit().putString(KEY_TUNNEL_URL, url).apply()
+    }
+
+    /**
+     * The PC told us, inside an encrypted session, how to reach it over the internet. This is
+     * how a phone that paired before internet access was set up, by PIN, or through another
+     * phone's code gets these details without scanning again.
+     */
+    fun saveInternetInfo(info: com.btmouse.app.connection.InternetInfo) {
+        if (info.on != _pcInternetOn.value) {
+            _pcInternetOn.value = info.on
+            prefs.edit().putBoolean(KEY_PC_INTERNET_ON, info.on).apply()
+        }
+        if (info.hasLookup &&
+            (info.worker != _rvWorker.value || info.id != _rvId.value || info.pub != _rvPub.value)) {
+            setRendezvous(info.worker, info.id, info.pub)
+        }
+        if (info.url.isNotEmpty()) setTunnelUrl(info.url)
+    }
+
     // Worker that runs the family relay. Kept apart from rvWorker so forgetting the PC
     // doesn't cut phones off from each other; the PC or a PIN-paired phone hands it over.
     private val _relayUrl = MutableStateFlow(prefs.getString(KEY_RELAY_URL, "") ?: "")
@@ -296,6 +327,7 @@ class SettingsRepository(context: Context) {
     fun forgetPairedPc() {
         savePairedPc(name = "", host = "", port = 53530, pin = "", wsUrl = "")
         setRendezvous("", "", "")
+        setTunnelUrl("")
         setPcBluetoothAddress("")
     }
 
@@ -346,6 +378,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_PC_NAME = "pc_name"
         private const val KEY_PC_BT_ADDRESS = "pc_bt_address"
         private const val KEY_RV_WORKER = "rv_worker"
+        private const val KEY_TUNNEL_URL = "tunnel_url"
+        private const val KEY_PC_INTERNET_ON = "pc_internet_on"
         private const val KEY_RELAY_URL = "relay_url"
         private const val KEY_INTERNET_RELAY = "internet_relay"
         private const val KEY_CATCH_COPIES = "catch_copies"

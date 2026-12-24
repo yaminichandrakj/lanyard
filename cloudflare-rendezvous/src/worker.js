@@ -1,9 +1,9 @@
 // BT Mouse — WAN rendezvous Worker.
 //
 // Holds one tiny signed record per paired PC: the current wss:// tunnel URL.
-// The PC PUTs a fresh record whenever its cloudflared quick-tunnel URL changes;
-// the phone GETs it, verifies the Ed25519 signature with the public key it got
-// from the QR code, and connects. Cloudflare never sees the control traffic —
+// The PC PUTs a fresh record every few minutes while its cloudflared quick tunnel works,
+// and at once when the URL changes; the phone GETs it, verifies the Ed25519 signature
+// with the public key it got from the PC, and connects. Cloudflare never sees the control traffic —
 // only this address record passes through, and it is signed, not secret.
 //
 // Routes:
@@ -131,13 +131,17 @@ export default {
       if (boundPub && boundPub !== pub) {
         return json(403, { error: "id_bound_to_other_key" });
       }
-      if (!boundPub) {
-        await kv.put(`pub:${id}`, pub, { expirationTtl: RECORD_TTL_SECONDS });
+      try {
+        // The binding doesn't expire: if it did, anyone who knows the id could claim it
+        // while the PC is off and lock the PC out.
+        if (!boundPub) await kv.put(`pub:${id}`, pub);
+        await kv.put(`rec:${id}`, JSON.stringify({ data, sig }), {
+          expirationTtl: RECORD_TTL_SECONDS,
+        });
+      } catch (_e) {
+        // Usually the free plan's daily KV write limit. Say so instead of a bare 1101 page.
+        return json(503, { error: "storage_unavailable_or_daily_limit" });
       }
-
-      await kv.put(`rec:${id}`, JSON.stringify({ data, sig }), {
-        expirationTtl: RECORD_TTL_SECONDS,
-      });
       return json(200, { ok: true });
     }
 

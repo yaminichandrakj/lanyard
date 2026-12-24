@@ -2501,7 +2501,12 @@ class RemoteWebSocketServer:
 
     async def _listen(self):
         try:
+            import logging
             import websockets
+            # The tunnel check asks for this address with a plain request every minute; the
+            # library would log a traceback for each one.
+            quiet = logging.getLogger("lanyard.websocket")
+            quiet.setLevel(logging.CRITICAL)
             # WAN latency and large media/process responses can vary. Keep
             # protocol pings active with a more tolerant timeout, and bound
             # messages so a client cannot enqueue unbounded frames.
@@ -2513,6 +2518,7 @@ class RemoteWebSocketServer:
                 ping_timeout=60,
                 close_timeout=10,
                 max_size=2 * 1024 * 1024,
+                logger=quiet,
             ):
                 print(f"[*] Remote WAN WebSocket Server listening on ws://0.0.0.0:{self.port}")
                 while self.running:
@@ -2605,7 +2611,9 @@ class RemoteWebSocketServer:
         except Exception:
             pass
         finally:
-            if authenticated and self.command_handler:
+            # In a device group this packet has no member session, so the dispatcher would refuse
+            # it; Server._on_ws_client does the clean-up instead.
+            if authenticated and self.command_handler and not self.group_mode:
                 try:
                     self.command_handler({"type": "disconnect"}, addr=("WebSocket", 0))
                 except Exception as e:
@@ -2972,6 +2980,8 @@ class Server:
     group = None
     on_group_changed = None
     secure_sessions = None
+    # Set by the window: returns the "internet_info" message for connected phones.
+    internet_info = None
 
     def __init__(self, port=53530, discovery_port=53535, ws_port=53531, auth_token=None):
         ensure_interactive_desktop()
@@ -3238,11 +3248,26 @@ class Server:
         if is_connected:
             self.connected_client = client_name
         else:
+            if getattr(getattr(self, "ws_server", None), "clients", None):
+                # An old socket timed out after the phone had already reconnected on a new one.
+                return
             if self.connected_client == client_name:
                 self.connected_client = None
             self._stop_camera_stream_for_client(("wan", None))
+            if getattr(self, "group", None) is not None:
+                self._end_wan_session()
         if self.on_client_callback:
             self.on_client_callback(self.connected_client, is_connected)
+
+    def _end_wan_session(self):
+        """The internet link of a group member dropped without a goodbye."""
+        self._note_client_activity(("WebSocket", 0), alive=False)
+        owner = ("wan", None)
+        self.live_audio_manager.stop_pc_to_phone(owner)
+        self.live_audio_manager.stop_phone_to_pc(owner)
+        self._cancel_recording_transfers_for_client(owner)
+        if not self.active_clients():
+            self._release_mouse_buttons()
 
     TRANSPORT_LABELS = {"wifi": "Wi-Fi", "bluetooth": "Bluetooth", "wan": "Remote"}
 
@@ -3623,7 +3648,7 @@ class Server:
                     "type": "connect_ack",
                     "success": True,
                     "server_name": socket.gethostname(),
-                    "version": "1.9.9"
+                    "version": "1.9.10"
                 }
             else:
                 self._record_auth_failure(addr)
@@ -3665,6 +3690,12 @@ class Server:
             eco.registry.note_packet(data, respond)
             if cmd_type == "device_hello":
                 eco.handle_hello(data, respond, addr=addr)
+                if encrypted and self.internet_info:
+                    # How to find this PC from another network. Only ever inside a sealed session.
+                    try:
+                        respond(self.internet_info())
+                    except Exception as exc:
+                        print(f"[-] Could not send the internet details: {exc}")
                 return
             if cmd_type == "control_release":
                 eco.handle_release_request(data)
@@ -4242,6 +4273,9 @@ class Server:
         save_screen_preview_allowed(allowed)
 
     def _send_udp_json(self, resp_dict, addr):
+        if addr and addr[0] in ("WebSocket", "Bluetooth"):
+            # Not an address: Windows would spend seconds looking the name up, blocking every link.
+            return False
         try:
             payload = json.dumps(resp_dict).encode("utf-8")
             # Room for a sealed 32 KB file chunk or camera frame; under the 65,507-byte UDP limit.

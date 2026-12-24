@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
 /** Pings go out every 3 s; after this long with no pong the link is treated as dead. */
 private const val NO_RESPONSE_DISCONNECT_MS = 20_000L
 
+/** Opening the socket and proving who both sides are must finish within this. */
+private const val CONNECT_TIMEOUT_MS = 25_000L
+
 class RemoteWanManager(
     context: Context,
     private val settings: SettingsRepository,
@@ -42,12 +45,25 @@ class RemoteWanManager(
         .pingInterval(10, TimeUnit.SECONDS)
         .build()
 
-    private var webSocket: WebSocket? = null
+    @Volatile private var webSocket: WebSocket? = null
     private val _isConnected = MutableStateFlow(false)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
     private val _statusMessage = MutableStateFlow("Disconnected")
     override val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    private val _problem = MutableStateFlow<String?>(null)
+    /** Why the last try over the internet failed; null while connected or trying. */
+    val problem: StateFlow<String?> = _problem.asStateFlow()
+
+    private val _overInternet = MutableStateFlow(false)
+    /** False when this link is only the PC's WebSocket on the local network. */
+    val overInternet: StateFlow<Boolean> = _overInternet.asStateFlow()
+
+    /** A connection attempt is under way; starting another would only cut it off. */
+    val isConnecting: Boolean get() = webSocket != null && !_isConnected.value
+
+    private var connectTimeoutJob: Job? = null
 
     private val _connectedDeviceName = MutableStateFlow<String?>(null)
     override val connectedDeviceName: StateFlow<String?> = _connectedDeviceName.asStateFlow()
@@ -112,14 +128,16 @@ class RemoteWanManager(
 
     private var heartbeatJob: Job? = null
 
-    fun connect(url: String, token: String) {
+    /** [viaInternet] is false for the PC's own ws:// address on the local network. */
+    fun connect(url: String, token: String, viaInternet: Boolean = true) {
         disconnect()
+        _overInternet.value = viaInternet
         // In a device group the tunnel needs no PIN: everything rides a member session.
         if (!secure.groupMode && (token.length != 6 || token.any { !it.isDigit() })) {
             _statusMessage.value = "Enter the six-digit pairing PIN shown by the PC companion"
             return
         }
-        _statusMessage.value = "Connecting to $url..."
+        _statusMessage.value = if (viaInternet) "Connecting over the internet…" else "Connecting to $url..."
 
         val req = try {
             Request.Builder().url(url).build()
@@ -127,13 +145,13 @@ class RemoteWanManager(
             _statusMessage.value = "Invalid URL: ${e.message}"
             return
         }
-        val host = req.url.host
-        if (req.url.scheme == "ws" && !isLocalHost(host)) {
+        // OkHttp turns ws:// into http:// and wss:// into https://.
+        if (!req.isHttps && !isLocalHost(req.url.host)) {
             _statusMessage.value = "Use wss:// for Internet connections. ws:// is allowed only on a local network."
             return
         }
 
-        webSocket = client.newWebSocket(req, object : WebSocketListener() {
+        val socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (webSocket !== ws) return
                 Log.d(tag, "WebSocket opened, sending authentication token")
@@ -152,45 +170,88 @@ class RemoteWanManager(
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket !== ws) return
-                _isConnected.value = false
-                heartbeatJob?.cancel()
-                _connectedDeviceName.value = null
-                clearRemoteSession()
-                _statusMessage.value = "Server disconnected: $reason"
+                ws.close(1000, null)
+                linkDown(ws, "the PC closed the connection. Trying again.")
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket !== ws) return
-                Log.e(tag, "WebSocket failure: ${t.message}", t)
-                _isConnected.value = false
-                heartbeatJob?.cancel()
-                _connectedDeviceName.value = null
-                clearRemoteSession()
-                _statusMessage.value = "Connection failed: ${t.message}"
+                Log.w(tag, "WebSocket failure (HTTP ${response?.code}): ${t.message}")
+                linkDown(ws, internetProblemText(response?.code, t))
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket !== ws) return
-                _isConnected.value = false
-                heartbeatJob?.cancel()
-                _connectedDeviceName.value = null
-                clearRemoteSession()
-                _statusMessage.value = "Disconnected"
+                linkDown(ws, "the PC closed the connection. Trying again.")
             }
         })
+        webSocket = socket
+        // The socket has no read timeout, so a PC that never answers would hold it open for good.
+        connectTimeoutJob = scope.launch {
+            delay(CONNECT_TIMEOUT_MS)
+            if (webSocket === socket && !_isConnected.value) {
+                linkDown(socket, "the PC didn't finish connecting. Trying again.")
+                socket.cancel()
+            }
+        }
+    }
+
+    /** [ws] is finished. Ignored when a newer connection has already replaced it. */
+    private fun linkDown(ws: WebSocket, why: String) {
+        synchronized(this) {
+            if (webSocket !== ws) return
+            webSocket = null
+        }
+        connectTimeoutJob?.cancel()
+        heartbeatJob?.cancel()
+        secure.reset()
+        _isConnected.value = false
+        _connectedDeviceName.value = null
+        clearRemoteSession()
+        if (_overInternet.value) {
+            _statusMessage.value = "Internet: $why"
+            _problem.value = why
+        } else {
+            _statusMessage.value = "Disconnected"
+        }
+    }
+
+    /** The phone moved to another network; a socket opened on the old one is dead or about to be. */
+    fun onNetworkChanged() {
+        val old = webSocket ?: return
+        linkDown(old, "the network changed. Reconnecting.")
+        old.cancel()
+    }
+
+    /** The key exchange goes out before the link counts as connected, so it skips [sendJson]. */
+    private fun sendHandshake(ws: WebSocket): Boolean {
+        secure.reset()
+        val hello = secure.begin() ?: return false
+        if (clientSessionId.isNotEmpty()) hello.addProperty("client_session", clientSessionId)
+        return ws.send(hello.toString())
+    }
+
+    private fun markConnected() {
+        connectTimeoutJob?.cancel()
+        _problem.value = null
+        _isConnected.value = true
+        _statusMessage.value = if (_overInternet.value) "Connected over the internet" else "Connected over the local network"
+        _connectedDeviceName.value = "Remote PC (WAN)"
+        startHeartbeat()
+        queryMedia()
     }
 
     fun disconnect() {
         secure.reset()
+        connectTimeoutJob?.cancel()
         heartbeatJob?.cancel()
         heartbeatJob = null
-        try {
-            webSocket?.close(1000, "User disconnected")
-        } catch (e: Exception) {}
+        val old = webSocket
         webSocket = null
+        try {
+            old?.close(1000, "User disconnected")
+        } catch (e: Exception) {}
         _isConnected.value = false
         _statusMessage.value = "Disconnected"
+        _problem.value = null
         _connectedDeviceName.value = null
         clearRemoteSession()
     }
@@ -225,13 +286,24 @@ class RemoteWanManager(
             val parsed = gson.fromJson(text, JsonObject::class.java) ?: return
             val root = secure.unwrap(parsed) ?: return
             if (root.get("type")?.asString == "key_exchange_ack") {
-                if (!secure.onAck(root)) secure.notMemberMessage?.let { _statusMessage.value = it }
+                val proven = secure.onAck(root)
+                if (proven) {
+                    if (!_isConnected.value) markConnected()
+                } else if (secure.groupMode && (root.get("ok")?.asBoolean != true || !_isConnected.value)) {
+                    // While connected, an answer that doesn't fit belongs to an earlier exchange.
+                    linkDown(source, secure.notMemberMessage
+                        ?: "the PC couldn't prove it is yours. Scan the code on its Connect page again.")
+                    source.close(1000, null)
+                }
                 return
             }
             if (root.get("type")?.asString == "secure_reset") {
                 // The PC lost our session (it restarted): exchange keys again.
-                secure.reset()
-                secure.begin()?.let { sendJson(it, includeSeq = false) }
+                sendHandshake(source)
+                return
+            }
+            InternetInfo.parse(root)?.let { info ->
+                if (parsed.has("enc")) settings.saveInternetInfo(info)
                 return
             }
             if (_isConnected.value && com.btmouse.app.ecosystem.Ecosystem.handleIncoming(root)) return
@@ -258,18 +330,19 @@ class RemoteWanManager(
                     val authOk = root.get("authenticated")?.asBoolean ?: false
                     val msg = root.get("message")?.asString ?: ""
                     if (authOk) {
-                        _isConnected.value = true
-                        _statusMessage.value = "Connected over WAN (Secured)"
-                        _connectedDeviceName.value = "Remote PC (WAN)"
-                        startHeartbeat()
-                        secure.reset()
-                        secure.begin()?.let { sendJson(it, includeSeq = false) }
-                        queryMedia()
+                        if (secure.groupMode) {
+                            // Not connected until both sides have proven they are in the group.
+                            _statusMessage.value = "Checking that this is your PC…"
+                            if (!sendHandshake(source)) {
+                                linkDown(source, "this phone couldn't start the secure connection. Restart Lanyard.")
+                                source.close(1000, null)
+                            }
+                        } else {
+                            sendHandshake(source)
+                            markConnected()
+                        }
                     } else {
-                        _isConnected.value = false
-                        _connectedDeviceName.value = null
-                        clearRemoteSession()
-                        _statusMessage.value = "Authentication failed: $msg"
+                        linkDown(source, "the PC refused this phone ($msg). Scan the code on its Connect page.")
                         source.close(1008, "Authentication failed")
                     }
                 }
@@ -512,9 +585,11 @@ class RemoteWanManager(
                     }
                     if (now - lastPongAtMs > NO_RESPONSE_DISCONNECT_MS) {
                         // A half-open TCP link (PC asleep, network gone) never fires onClosed; cancel
-                        // so onFailure clears the session and the UI stops claiming we are connected.
-                        _statusMessage.value = "PC stopped responding"
-                        webSocket?.cancel()
+                        // so the session is cleared and the UI stops claiming we are connected.
+                        webSocket?.let { dead ->
+                            linkDown(dead, "the PC stopped responding. Trying again.")
+                            dead.cancel()
+                        }
                         break
                     }
                     sendPacket(mapOf("type" to "ping", "client_time" to now), includeSeq = false)

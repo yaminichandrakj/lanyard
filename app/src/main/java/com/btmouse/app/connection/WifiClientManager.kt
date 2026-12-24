@@ -197,6 +197,10 @@ class WifiClientManager(
                 secure.begin()?.let { sendJsonObject(it) }
                 return
             }
+            InternetInfo.parse(json)?.let { info ->
+                if (parsed.has("enc")) settings.saveInternetInfo(info)
+                return
+            }
             if (com.btmouse.app.ecosystem.Ecosystem.handleIncoming(json)) return
             if (PcUnlock.handleIncoming(json)) return
             recordingTransfer.handleMessage(json) { ack ->
