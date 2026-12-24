@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class ActiveTransport {
     WIFI,
@@ -134,11 +136,12 @@ class ConnectionCoordinator(
     }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Per-link state for the Connect screen's Wi-Fi / Bluetooth / Internet chips. */
-    val linkStates: StateFlow<LinkStates> = combine(wifiState, btState, wanState) { wifi, bt, wan ->
+    val linkStates: StateFlow<LinkStates> = combine(wifiState, btState, wanState, remoteWanManager.overInternet) { wifi, bt, wan, overInternet ->
         LinkStates(
             wifi = linkStateOf(wifi.connected, wifi.healthy),
             bluetooth = linkStateOf(bt.rfcommConnected || bt.hidConnected, !bt.rfcommConnected || bt.rfcommHealthy),
-            internet = linkStateOf(wan.connected, wan.healthy)
+            // The PC's WebSocket on the local network says nothing about reaching it from outside.
+            internet = linkStateOf(wan.connected && overInternet, wan.healthy)
         )
     }.stateIn(scope, SharingStarted.Eagerly, LinkStates())
 
@@ -210,11 +213,14 @@ class ConnectionCoordinator(
             ActiveTransport.BLUETOOTH_HID -> btHidStatus
             ActiveTransport.REMOTE_WAN -> wanStatus
             // Nothing up yet: show whichever link has something to say (connecting, failed, PIN wrong...).
-            ActiveTransport.NONE -> listOf(
-                wifiStatus to "Wi-Fi disconnected",
-                wanStatus to "Disconnected",
-                btRfcommStatus to "Bluetooth disconnected"
-            ).firstOrNull { (status, idle) -> status.isNotBlank() && status != idle }?.first ?: "Not connected"
+            // Away from Wi-Fi the PC's local address can't answer, so what the internet link says matters.
+            ActiveTransport.NONE -> {
+                val wifi = wifiStatus to "Wi-Fi disconnected"
+                val wan = wanStatus to "Disconnected"
+                val bluetooth = btRfcommStatus to "Bluetooth disconnected"
+                val inOrder = if (onLocalNetwork()) listOf(wifi, wan, bluetooth) else listOf(wan, wifi, bluetooth)
+                inOrder.firstOrNull { (status, idle) -> status.isNotBlank() && status != idle }?.first ?: "Not connected"
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, "Initializing...")
 
@@ -399,6 +405,7 @@ class ConnectionCoordinator(
     private var transportTransitionJob: Job? = null
     private var stayConnectedJob: Job? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var defaultNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var lastObservedTransport: ActiveTransport = ActiveTransport.NONE
     @Volatile private var wasConnected: Boolean = false
     @Volatile private var intentionalDisconnect: Boolean = false
@@ -410,6 +417,7 @@ class ConnectionCoordinator(
         wifiClientManager.nextSeqSupplier = { commandSequence.getAndIncrement() }
         bluetoothRfcommManager.clientSessionId = clientSessionId
         bluetoothRfcommManager.pinSupplier = { settings.serverPin.value }
+        bluetoothRfcommManager.onInternetInfo = { settings.saveInternetInfo(it) }
         bluetoothRfcommManager.nextSeqSupplier = { commandSequence.getAndIncrement() }
         remoteWanManager.clientSessionId = clientSessionId
         remoteWanManager.nextSeqSupplier = { commandSequence.getAndIncrement() }
@@ -430,6 +438,15 @@ class ConnectionCoordinator(
             monitorConnectionSupervision()
             monitorLinkTopUp()
             monitorStayConnected()
+            scope.launch {
+                remoteWanManager.problem.collect { problem ->
+                    if (problem != null) {
+                        _linkNotice.value = "Internet: $problem"
+                    } else if (_linkNotice.value?.startsWith("Internet:") == true) {
+                        _linkNotice.value = null
+                    }
+                }
+            }
         }
     }
 
@@ -458,9 +475,52 @@ class ConnectionCoordinator(
         registerNetworkCallback()
     }
 
+    /**
+     * Leaving Wi-Fi for mobile data (or back) kills the internet link without telling it. Drop
+     * and reopen it at once instead of waiting for pings to time out and the retry timers.
+     */
+    private fun followDefaultNetwork(cm: android.net.ConnectivityManager) {
+        if (defaultNetworkCallback != null) return
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            private var current: android.net.Network? = null
+            private var lost = false
+
+            override fun onAvailable(network: android.net.Network) {
+                val moved = lost || (current != null && current != network)
+                current = network
+                lost = false
+                if (!moved) return
+                scope.launch {
+                    remoteWanManager.onNetworkChanged()
+                    delay(1000)
+                    if (isPaired() && !intentionalDisconnect && (settings.stayConnected.value || wasConnected)) bringUpInternet()
+                }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                if (network != current) return
+                lost = true
+                scope.launch { remoteWanManager.onNetworkChanged() }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            defaultNetworkCallback = callback
+        }
+    }
+
+    /** On Wi-Fi or a cable, so the PC's local address may answer. */
+    private fun onLocalNetwork(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        caps != null && (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))
+    }.getOrDefault(true)
+
     private fun registerNetworkCallback() {
-        if (networkCallback != null) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        followDefaultNetwork(cm)
+        if (networkCallback != null) return
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 scope.launch {
@@ -644,24 +704,52 @@ class ConnectionCoordinator(
         return true
     }
 
-    // Internet: look up the PC's current tunnel address; fall back to its local WebSocket.
-    private suspend fun bringUpInternet(): Boolean {
+    // Several timers and callbacks can ask for the internet link at once; one at a time.
+    private val internetLock = Mutex()
+
+    /** An address the PC (or an old internet QR) gave this phone directly. */
+    private fun savedInternetUrl(): String =
+        settings.tunnelUrl.value.ifBlank { settings.wanUrl.value.trim().takeIf { it.startsWith("wss://") }.orEmpty() }
+
+    private fun internetIsSetUp(): Boolean =
+        RemoteRendezvousResolver.fromSettings(settings).isComplete || savedInternetUrl().isNotBlank()
+
+    // Internet: look up the PC's current tunnel address, or use the last one the PC told us.
+    // Only on a local network is its own WebSocket address worth trying instead.
+    private suspend fun bringUpInternet(): Boolean = internetLock.withLock {
         val rv = RemoteRendezvousResolver.fromSettings(settings)
-        val fallbackUrl = settings.wanUrl.value.trim()
-        if (!rv.isComplete && fallbackUrl.isBlank()) return false
-        if (!remoteWanManager.isConnected.value) {
-            val url = if (rv.isComplete) {
-                when (val r = RemoteRendezvousResolver.resolve(rv)) {
-                    is RemoteRendezvousResolver.Result.Ok -> r.url
-                    is RemoteRendezvousResolver.Result.Error -> {
-                        _linkNotice.value = "Internet: ${r.message}"
-                        fallbackUrl
-                    }
+        val localUrl = settings.wanUrl.value.trim().takeIf { it.startsWith("ws://") }.orEmpty()
+        if (!internetIsSetUp() && localUrl.isBlank()) return@withLock false
+        if (remoteWanManager.isConnecting ||
+            (remoteWanManager.isConnected.value && remoteWanManager.overInternet.value)) return@withLock true
+
+        val pin = settings.serverPin.value.trim()
+        var url = ""
+        var problem = "not set up on this phone yet. Turn on Internet access in Lanyard for PC, then connect once on the same Wi-Fi."
+        if (rv.isComplete) {
+            when (val r = RemoteRendezvousResolver.resolve(rv)) {
+                is RemoteRendezvousResolver.Result.Ok -> {
+                    url = r.url
+                    if (InternetInfo.isTunnelUrl(r.url)) settings.setTunnelUrl(r.url)
                 }
-            } else fallbackUrl
-            if (url.isNotBlank()) remoteWanManager.connect(url, settings.serverPin.value.trim())
+                is RemoteRendezvousResolver.Result.Error -> problem = r.message
+            }
         }
-        return true
+        if (!settings.pcInternetOn.value && url.isBlank()) {
+            problem = "Internet access is off on the PC. Turn it on in Lanyard for PC, on the Connect page."
+        }
+        if (url.isBlank() && settings.pcInternetOn.value) url = savedInternetUrl()
+        if (intentionalDisconnect) return@withLock true
+        if (url.isNotBlank()) {
+            remoteWanManager.connect(url, pin, viaInternet = true)
+            return@withLock true
+        }
+        val local = onLocalNetwork()
+        if (rv.isComplete || !local) _linkNotice.value = "Internet: $problem"
+        if (local && localUrl.isNotBlank() && !remoteWanManager.isConnected.value) {
+            remoteWanManager.connect(localUrl, pin, viaInternet = false)
+        }
+        true
     }
 
     enum class Link { WIFI, BLUETOOTH, INTERNET }
@@ -682,13 +770,13 @@ class ConnectionCoordinator(
         val canTry = when (link) {
             Link.WIFI -> settings.wifiHost.value.isNotBlank()
             Link.BLUETOOTH -> findPcBluetoothDevice(settings.pcName.value.trim()) != null
-            Link.INTERNET -> RemoteRendezvousResolver.fromSettings(settings).isComplete || settings.wanUrl.value.isNotBlank()
+            Link.INTERNET -> internetIsSetUp()
         }
         if (!canTry) {
             _linkNotice.value = when (link) {
                 Link.WIFI -> "Wi-Fi: no PC address saved yet. Scan the code on the PC."
                 Link.BLUETOOTH -> "Bluetooth: pair the PC in your phone's Bluetooth settings first"
-                Link.INTERNET -> "Internet: turn on Internet access on the PC, then scan its code"
+                Link.INTERNET -> "Internet: turn on Internet access in Lanyard for PC, then connect once on the same Wi-Fi"
             }
             return false
         }
@@ -702,13 +790,14 @@ class ConnectionCoordinator(
                 Link.INTERNET -> bringUpInternet()
             }
             var waited = 0L
-            while (waited < 12_000L) {
+            val limit = if (link == Link.INTERNET) 25_000L else 12_000L
+            while (waited < limit) {
                 val up = when (link) {
                     Link.WIFI -> linkStates.value.wifi
                     Link.BLUETOOTH -> linkStates.value.bluetooth
                     Link.INTERNET -> linkStates.value.internet
                 } != LinkState.OFF
-                if (up) break
+                if (up || (link == Link.INTERNET && !remoteWanManager.isConnecting)) break
                 delay(250)
                 waited += 250
             }
@@ -1125,6 +1214,11 @@ class ConnectionCoordinator(
     }
 
     fun cleanup() {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)?.let { cm ->
+            listOfNotNull(networkCallback, defaultNetworkCallback).forEach { runCatching { cm.unregisterNetworkCallback(it) } }
+        }
+        networkCallback = null
+        defaultNetworkCallback = null
         if (activeInstance === this) {
             activeInstance = null
         }

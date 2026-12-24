@@ -121,6 +121,7 @@ fun ConnectionScreen(
     val wifiPort by settings.wifiPort.collectAsState()
     val wanUrl by settings.wanUrl.collectAsState()
     val rvWorker by settings.rvWorker.collectAsState()
+    val tunnelUrl by settings.tunnelUrl.collectAsState()
     val pcBluetoothAddress by settings.pcBluetoothAddress.collectAsState()
 
     val pinValid = savedPin.length == 6 && savedPin.all { it.isDigit() }
@@ -372,7 +373,7 @@ fun ConnectionScreen(
                             Text(
                                 buildString {
                                     append("PIN ••••••")
-                                    if (rvWorker.isNotBlank()) append("  ·  internet ready")
+                                    append(if (rvWorker.isNotBlank() || tunnelUrl.isNotBlank()) "  ·  internet set up" else "  ·  internet not set up")
                                 },
                                 color = TextSecondary,
                                 fontSize = 12.sp

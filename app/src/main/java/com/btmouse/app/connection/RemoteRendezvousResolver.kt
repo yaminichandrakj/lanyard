@@ -46,22 +46,22 @@ object RemoteRendezvousResolver {
 
     /** Fetch, verify and freshness-check the record. Safe to call off the main thread. */
     suspend fun resolve(rv: Rendezvous): Result = withContext(Dispatchers.IO) {
-        if (!rv.isComplete) return@withContext Result.Error("No remote rendezvous configured")
+        if (!rv.isComplete) return@withContext Result.Error("not set up on this phone yet.")
         val endpoint = "${rv.worker.trimEnd('/')}/r/${rv.id}"
         try {
             val body = client.newCall(Request.Builder().url(endpoint).build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.Error(
-                        if (resp.code == 404) "PC is offline (no current address published)"
-                        else "Lookup failed (HTTP ${resp.code})"
+                        if (resp.code == 404) "the PC hasn't published its address. Check that Internet access is on in Lanyard for PC and the PC is awake."
+                        else "the address lookup failed (HTTP ${resp.code})."
                     )
                 }
                 resp.body?.string().orEmpty()
             }
 
             val envelope = gson.fromJson(body, JsonObject::class.java)
-            val data = envelope.get("data")?.asString ?: return@withContext Result.Error("Malformed record")
-            val sig = envelope.get("sig")?.asString ?: return@withContext Result.Error("Record not signed")
+            val data = envelope.get("data")?.asString ?: return@withContext Result.Error("the address lookup gave an unreadable answer.")
+            val sig = envelope.get("sig")?.asString ?: return@withContext Result.Error("the address lookup gave an unreadable answer.")
 
             val pubBytes = Base64.decode(rv.pub, Base64.DEFAULT)
             val sigBytes = Base64.decode(sig, Base64.DEFAULT)
@@ -69,20 +69,20 @@ object RemoteRendezvousResolver {
                 Ed25519Verify(pubBytes).verify(sigBytes, data.toByteArray(Charsets.UTF_8))
             } catch (e: Exception) {
                 Log.w(TAG, "Signature verification failed", e)
-                return@withContext Result.Error("Address failed signature check — ignored")
+                return@withContext Result.Error("the published address isn't signed by your PC, so it was ignored. Scan the PC's code again.")
             }
 
             val record = gson.fromJson(data, JsonObject::class.java)
-            val url = record.get("url")?.asString ?: return@withContext Result.Error("Record has no URL")
+            val url = record.get("url")?.asString ?: return@withContext Result.Error("the address lookup gave an unreadable answer.")
             val ts = record.get("ts")?.asLong ?: 0L
             val ageMs = System.currentTimeMillis() - ts * 1000L
             if (ts <= 0L || ageMs > MAX_AGE_MS) {
-                return@withContext Result.Error("PC address is stale — is the companion awake?")
+                return@withContext Result.Error("the PC went quiet ${ageMs / 60_000L} minutes ago. It may be asleep, or Internet access is off there.")
             }
             Result.Ok(url)
         } catch (e: Exception) {
             Log.w(TAG, "Resolve failed", e)
-            Result.Error("Could not reach the lookup service")
+            Result.Error("this network can't reach the address lookup. Check that this phone has internet.")
         }
     }
 }

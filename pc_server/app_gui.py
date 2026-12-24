@@ -1043,6 +1043,8 @@ class CompanionApp(QMainWindow):
         self.server = Server(port=self.current_port, ws_port=self.ws_port, auth_token=self.auth_token)
         if self.server.ecosystem:
             self.server.ecosystem.relay_url = self.remote_identity.worker_url
+        self.server.internet_info = lambda: self.remote_identity.phone_info(
+            self.tunnel.current_url if self.tunnel else None)
         self.server.on_group_changed = lambda: self._run_on_ui(self._refresh_group_ui)
         self.available_apps = []
         self.quick_apps = []
@@ -1506,7 +1508,7 @@ class CompanionApp(QMainWindow):
         idl.addWidget(self.lbl_tunnel_status)
         worker_row = QHBoxLayout()
         self.ent_worker_url = QLineEdit(self.remote_identity.worker_url)
-        self.ent_worker_url.setPlaceholderText("Cloudflare Worker URL, e.g. https://btmouse-rv.<you>.workers.dev")
+        self.ent_worker_url.setPlaceholderText("Lookup address: your Cloudflare Worker URL, e.g. https://btmouse-rv.<you>.workers.dev")
         worker_row.addWidget(self.ent_worker_url, 1)
         btn_save_worker = QPushButton("Save")
         btn_save_worker.clicked.connect(self._save_worker_url)
@@ -2644,7 +2646,8 @@ class CompanionApp(QMainWindow):
         if url:
             QMessageBox.information(self, "Saved",
                                    "Worker URL saved. Turn on internet access to publish "
-                                   "your tunnel address, then scan the QR from your phone.")
+                                   "your tunnel address. Your phone picks this up the next time it "
+                                   "connects on the same Wi-Fi.")
 
     def _toggle_tunnel(self):
         if self.tunnel is not None:
@@ -2654,15 +2657,11 @@ class CompanionApp(QMainWindow):
             self._set_tunnel_status("Off · turn on to reach this PC from anywhere")
             self.remote_identity.set_tunnel_enabled(False)
             return
-        if not self.remote_identity.worker_url:
-            QMessageBox.warning(self, "Worker URL needed",
-                                "Save your Cloudflare Worker URL first.")
-            return
         self._start_tunnel()
 
     def _restore_tunnel(self):
         """Bring internet access back after a restart if it was on, so the PC stays reachable."""
-        if self.tunnel is None and self.remote_identity.tunnel_enabled and self.remote_identity.worker_url:
+        if self.tunnel is None and self.remote_identity.tunnel_enabled:
             self._start_tunnel()
 
     def _start_tunnel(self):
@@ -2674,8 +2673,10 @@ class CompanionApp(QMainWindow):
             on_status=lambda m: self._run_on_ui(lambda: self._set_tunnel_status(m)),
             on_url=lambda u: self._run_on_ui(lambda: self._set_public_url(u)),
         )
-        self._style_tunnel_button(True)
-        self.tunnel.start()
+        started = self.tunnel.start()
+        if not started:  # the status line says why
+            self.tunnel = None
+        self._style_tunnel_button(started)
 
     def _style_tunnel_button(self, on):
         self.btn_tunnel.setText("Turn off" if on else "Turn on")

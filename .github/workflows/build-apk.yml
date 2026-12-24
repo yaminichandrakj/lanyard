@@ -39,7 +39,7 @@ jobs:
         run: |
           python -m pip install --quiet pynacl PySide6-Essentials
           python -m py_compile server.py app_gui.py ecosystem.py sync.py devices_page.py streams.py library.py secure.py group.py gallery_view.py hardware_metrics.py
-          python -m unittest -v test_server.py test_ecosystem.py test_group.py test_gallery_view.py
+          python -m unittest -v test_server.py test_ecosystem.py test_group.py test_gallery_view.py test_remote_tunnel.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -55,7 +55,7 @@ jobs:
 
       - name: Check device-group crypto matches the PC
         # GroupCryptoTest reads pc_server/group_vectors.json (copied into the test resources).
-        run: ./gradlew testDebugUnitTest --tests "com.btmouse.app.ecosystem.GroupCryptoTest" --stacktrace
+        run: ./gradlew testDebugUnitTest --tests "com.btmouse.app.ecosystem.GroupCryptoTest" --tests "com.btmouse.app.connection.InternetInfoTest" --stacktrace
 
       - name: Restore Release Keystore
         # Secrets are not given to pull requests from forks; those build with the debug key.

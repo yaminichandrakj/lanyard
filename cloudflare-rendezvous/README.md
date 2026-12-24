@@ -2,16 +2,19 @@
 
 A ~90-line Cloudflare Worker that stores **one tiny signed record** per paired PC:
 the current `wss://…trycloudflare.com` URL of its cloudflared quick tunnel. The PC
-re-publishes the record whenever the tunnel URL changes; the phone reads it, verifies
+re-publishes the record every 4 minutes while the tunnel works, and at once when the tunnel
+URL changes; the phone reads it, verifies
 the Ed25519 signature against the public key from the QR code, and connects.
 
 Cloudflare only ever sees this address record (signed, not secret) — never your
 mouse/keyboard/screen traffic, which rides the tunnel end to end.
 
 ## What it costs on your account
-- **Workers requests:** one GET per phone connect + one PUT per tunnel (re)publish.
+- **Workers requests:** one GET per phone connect + one PUT every 4 minutes per PC (about 360 a day).
   Tiny against the free daily allowance; nothing like relaying the traffic itself.
-- **KV:** two small keys per PC, both auto-expiring after 24 h.
+- **KV:** two small keys per PC. The address record expires after 24 h; the key that may
+  update it stays. Each PUT is one KV write, and the free plan allows 1,000 writes a day,
+  so two PCs left on all day fit and three do not.
 - **Storage/bandwidth of your other projects:** untouched — this is its own Worker + KV.
 
 ## One-time deploy (you run this; it's on your account)
@@ -30,7 +33,13 @@ wrangler deploy
 ```
 
 It prints your Worker URL, e.g. `https://btmouse-rv.<your-subdomain>.workers.dev`.
-Paste that URL into the companion's **Remote access** page once. That's the whole setup.
+Paste that URL into the companion once: **Connect** page, **Internet access**, then **Save**
+and **Turn on**. A phone that is already paired picks the details up by itself the next time
+it connects on the same Wi-Fi (Lanyard after v1.9.9 on both); older ones scan the QR again.
+
+Without a Worker, internet access still works for a phone that has connected on the same
+Wi-Fi since the PC last started, because the PC tells it the current address directly. The
+Worker is what lets the phone find a new address on its own.
 
 ## Family relay (phones on different networks)
 
@@ -54,7 +63,8 @@ Already deployed before v1.9.2? Run `wrangler deploy` once more to add the relay
   rejects later writes from a different key.
 - `GET /r/:id` → `{data, sig}` or `404`.
 - `data` = `{"v":1,"url":"wss://…","ts":<unix seconds>,"host":"<pc name>"}`. The phone
-  rejects records older than 10 minutes so a stale URL is never used.
+  rejects records older than 10 minutes so a stale URL is never used. The PC corrects `ts`
+  with the Worker's `Date` header, so a wrong PC clock doesn't make it look offline.
 - `GET /relay/:room?d=:device` (WebSocket) joins a family relay room. Send
   `{"to": "<device id>" | "*", "d": <sealed>}`; receive `{"from", "d"}` and
   `{"type": "presence", "devices": [...]}`.
