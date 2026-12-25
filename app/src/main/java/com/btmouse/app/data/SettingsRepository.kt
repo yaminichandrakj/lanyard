@@ -69,6 +69,19 @@ class SettingsRepository(context: Context) {
         prefs.edit().putString(KEY_PC_BT_ADDRESS, address).apply()
     }
 
+    // A PC this phone drives as a plain Bluetooth mouse and keyboard, with no PC app.
+    private val _directPcAddress = MutableStateFlow(prefs.getString(KEY_DIRECT_PC_ADDRESS, "") ?: "")
+    val directPcAddress: StateFlow<String> = _directPcAddress.asStateFlow()
+
+    private val _directPcName = MutableStateFlow(prefs.getString(KEY_DIRECT_PC_NAME, "") ?: "")
+    val directPcName: StateFlow<String> = _directPcName.asStateFlow()
+
+    fun setDirectPc(address: String, name: String) {
+        _directPcAddress.value = address
+        _directPcName.value = name
+        prefs.edit().putString(KEY_DIRECT_PC_ADDRESS, address).putString(KEY_DIRECT_PC_NAME, name).apply()
+    }
+
     // WAN rendezvous: where to look up the PC's current tunnel URL, and the key to verify it.
     private val _rvWorker = MutableStateFlow(prefs.getString(KEY_RV_WORKER, "") ?: "")
     val rvWorker: StateFlow<String> = _rvWorker.asStateFlow()
@@ -377,6 +390,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_LAPTOP_PIN = "laptop_pin"
         private const val KEY_PC_NAME = "pc_name"
         private const val KEY_PC_BT_ADDRESS = "pc_bt_address"
+        private const val KEY_DIRECT_PC_ADDRESS = "direct_pc_address"
+        private const val KEY_DIRECT_PC_NAME = "direct_pc_name"
         private const val KEY_RV_WORKER = "rv_worker"
         private const val KEY_TUNNEL_URL = "tunnel_url"
         private const val KEY_PC_INTERNET_ON = "pc_internet_on"

@@ -124,9 +124,12 @@ fun ConnectionScreen(
     val tunnelUrl by settings.tunnelUrl.collectAsState()
     val pcBluetoothAddress by settings.pcBluetoothAddress.collectAsState()
 
+    val directAddress by settings.directPcAddress.collectAsState()
     val pinValid = savedPin.length == 6 && savedPin.all { it.isDigit() }
     val inPcGroup by com.btmouse.app.ecosystem.Group.members.collectAsState()
     val hasPairedPc = (pinValid || inPcGroup.any { it.id == "pc" }) && (pcName.isNotBlank() || rvWorker.isNotBlank() || wanUrl.isNotBlank())
+    // Only a Bluetooth mouse so far: the PC app's Wi-Fi and internet links don't exist.
+    val directOnly = !hasPairedPc && directAddress.isNotBlank()
     val pcBluetoothPaired = pairedDevices.any { device ->
         val name = try { device.name } catch (_: SecurityException) { null }
         device.address.equals(pcBluetoothAddress, ignoreCase = true) ||
@@ -296,14 +299,14 @@ fun ConnectionScreen(
                     }
                 }
                 Column {
-                    LinkRetryRow("Wi-Fi", Icons.Default.Wifi, links.wifi, ConnectionCoordinator.Link.WIFI in retrying,
+                    if (!directOnly) LinkRetryRow("Wi-Fi", Icons.Default.Wifi, links.wifi, ConnectionCoordinator.Link.WIFI in retrying,
                         activeTransportLabel.startsWith("Wi-Fi")) { coordinator.retryLink(ConnectionCoordinator.Link.WIFI) }
                     LinkRetryRow("Bluetooth", Icons.Default.Bluetooth, links.bluetooth, ConnectionCoordinator.Link.BLUETOOTH in retrying,
                         activeTransportLabel.startsWith("Bluetooth")) { coordinator.retryLink(ConnectionCoordinator.Link.BLUETOOTH) }
-                    LinkRetryRow("Internet", Icons.Default.Language, links.internet, ConnectionCoordinator.Link.INTERNET in retrying,
+                    if (!directOnly) LinkRetryRow("Internet", Icons.Default.Language, links.internet, ConnectionCoordinator.Link.INTERNET in retrying,
                         activeTransportLabel.startsWith("Remote")) { coordinator.retryLink(ConnectionCoordinator.Link.INTERNET) }
                 }
-                if (links.wifi == LinkState.OFF || links.bluetooth == LinkState.OFF || links.internet == LinkState.OFF) {
+                if (!directOnly && (links.wifi == LinkState.OFF || links.bluetooth == LinkState.OFF || links.internet == LinkState.OFF)) {
                     com.btmouse.app.ui.components.PillButton(
                         "Retry all", {
                             ConnectionCoordinator.Link.values().forEach { coordinator.retryLink(it) }
@@ -449,6 +452,8 @@ fun ConnectionScreen(
             }
         }
 
+        if (!hasPairedPc) DirectMouseCard(coordinator, settings)
+
         // Bluetooth: tap the PC once so it is matched exactly; also usable as a plain Bluetooth mouse.
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -471,7 +476,7 @@ fun ConnectionScreen(
                             when {
                                 hasPairedPc && pcBluetoothPaired -> "Connects automatically when the PC is nearby"
                                 hasPairedPc -> "Optional: works with no network once the PC is paired in Bluetooth settings"
-                                else -> "Use as a Bluetooth mouse and keyboard, even without Lanyard for PC"
+                                else -> "Connect to a computer already paired with this phone"
                             },
                             color = TextSecondary,
                             fontSize = 13.sp

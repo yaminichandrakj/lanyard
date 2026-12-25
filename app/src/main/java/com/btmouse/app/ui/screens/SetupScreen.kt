@@ -65,6 +65,7 @@ fun SetupScreen(
 ) {
     val context = LocalContext.current
     val pin by settings.serverPin.collectAsState()
+    val directPc by settings.directPcAddress.collectAsState()
     val accessibilityOn by RemoteControlService.enabled.collectAsState()
     var notificationsOk by remember { mutableStateOf(true) }
     var batteryOk by remember { mutableStateOf(true) }
@@ -96,6 +97,12 @@ fun SetupScreen(
             title = "Pair with your PC",
             detail = "Open Lanyard for PC on the laptop and scan its QR code. Skip this if you only use phones and tablets.",
             action = "Scan PC code", onAction = onOpenConnect
+        )
+        if (pin.length != 6) Step(
+            done = directPc.isNotBlank(),
+            title = "Or use it without the PC app",
+            detail = "Pair over Bluetooth as a plain mouse and keyboard. Nothing to install on the computer.",
+            action = "Pair", onAction = onOpenConnect
         )
         Step(
             done = notificationsOk,

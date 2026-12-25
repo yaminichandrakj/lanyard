@@ -45,6 +45,7 @@ private data class BtTransportTelemetry(
 )
 
 private const val LINK_TOP_UP_INTERVAL_MS = 30_000L
+private const val DIRECT_PAIRING_WINDOW_MS = 180_000L
 
 enum class LinkState { OFF, WEAK, LIVE }
 
@@ -118,10 +119,11 @@ class ConnectionCoordinator(
             healthyCompanionCandidates.minByOrNull { it.second }!!.first
         } else {
             when {
+                // The PC app stopped answering (closed, crashed): the mouse still works without it.
+                bt.hidConnected -> ActiveTransport.BLUETOOTH_HID
                 wifi.connected -> ActiveTransport.WIFI
                 bt.rfcommConnected -> ActiveTransport.BLUETOOTH_RFCOMM
                 wan.connected -> ActiveTransport.REMOTE_WAN
-                bt.hidConnected -> ActiveTransport.BLUETOOTH_HID
                 else -> ActiveTransport.NONE
             }
         }
@@ -134,6 +136,16 @@ class ConnectionCoordinator(
     ) { wifi, bt, wan ->
         wifi.connected || bt.rfcommConnected || bt.hidConnected || wan.connected
     }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Connected as a plain Bluetooth mouse and keyboard only: no Lanyard for PC on the other end. */
+    val directMode: StateFlow<Boolean> = combine(wifiState, btState, wanState) { wifi, bt, wan ->
+        bt.hidConnected && !wifi.connected && !bt.rfcommConnected && !wan.connected
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    private val _directPairing = MutableStateFlow(false)
+    /** Waiting for a PC to pair with this phone as a Bluetooth mouse. */
+    val directPairing: StateFlow<Boolean> = _directPairing.asStateFlow()
+    private var directPairingJob: Job? = null
 
     /** Per-link state for the Connect screen's Wi-Fi / Bluetooth / Internet chips. */
     val linkStates: StateFlow<LinkStates> = combine(wifiState, btState, wanState, remoteWanManager.overInternet) { wifi, bt, wan, overInternet ->
@@ -218,6 +230,8 @@ class ConnectionCoordinator(
                 val wifi = wifiStatus to "Wi-Fi disconnected"
                 val wan = wanStatus to "Disconnected"
                 val bluetooth = btRfcommStatus to "Bluetooth disconnected"
+                // Without the PC app only the Bluetooth mouse can come up, so only its state matters.
+                if (!isPaired() && (hasDirectPc() || _directPairing.value)) return@combine btHidStatus
                 val inOrder = if (onLocalNetwork()) listOf(wifi, wan, bluetooth) else listOf(wan, wifi, bluetooth)
                 inOrder.firstOrNull { (status, idle) -> status.isNotBlank() && status != idle }?.first ?: "Not connected"
             }
@@ -404,6 +418,7 @@ class ConnectionCoordinator(
     private var linkTopUpJob: Job? = null
     private var transportTransitionJob: Job? = null
     private var stayConnectedJob: Job? = null
+    private var directPcJob: Job? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var defaultNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var lastObservedTransport: ActiveTransport = ActiveTransport.NONE
@@ -427,6 +442,15 @@ class ConnectionCoordinator(
             com.btmouse.app.ecosystem.Ecosystem.onCameraFrame(bytes, width, height)
         }
 
+        bluetoothHidManager.keepRegistered = { shouldStayConnected() || _directPairing.value }
+        bluetoothHidManager.onBonded = { device ->
+            if (_directPairing.value) scope.launch {
+                // The PC normally opens the link itself right after pairing; help it if it doesn't.
+                delay(3000)
+                if (!bluetoothHidManager.isConnected.value) bluetoothHidManager.connectToDevice(device)
+            }
+        }
+
         onPermissionsUpdated()
 
         com.btmouse.app.ecosystem.Ecosystem.init(context, this, settings, scope)
@@ -438,6 +462,7 @@ class ConnectionCoordinator(
             monitorConnectionSupervision()
             monitorLinkTopUp()
             monitorStayConnected()
+            monitorDirectPc()
             scope.launch {
                 remoteWanManager.problem.collect { problem ->
                     if (problem != null) {
@@ -450,11 +475,76 @@ class ConnectionCoordinator(
         }
     }
 
-    private fun wantsPcLink(): Boolean = settings.stayConnected.value && isPaired() && !intentionalDisconnect
+    private fun wantsPcLink(): Boolean =
+        settings.stayConnected.value && (isPaired() || hasDirectPc()) && !intentionalDisconnect
+
+    /** A PC this phone drives over Bluetooth without the PC app. */
+    fun hasDirectPc(): Boolean = settings.directPcAddress.value.isNotBlank()
+
+    /** Remember the PC that connected as a plain Bluetooth mouse, so it reconnects by itself. */
+    private fun monitorDirectPc() {
+        directPcJob?.cancel()
+        directPcJob = scope.launch {
+            bluetoothHidManager.connectedAddress.collect { address ->
+                if (address == null) return@collect
+                if (!isPaired()) {
+                    settings.setDirectPc(address, bluetoothHidManager.connectedDeviceName.value.orEmpty())
+                }
+                stopDirectPairing()
+            }
+        }
+    }
+
+    /**
+     * Get ready for a PC to add this phone from its own Bluetooth settings. The background service
+     * runs meanwhile, because Android withdraws the mouse profile while a system dialog is on top.
+     */
+    fun startDirectPairing() {
+        prepareForManualConnect()
+        _linkNotice.value = null
+        _directPairing.value = true
+        bluetoothHidManager.initialize()
+        CompanionSessionService.start(context)
+        directPairingJob?.cancel()
+        directPairingJob = scope.launch {
+            delay(DIRECT_PAIRING_WINDOW_MS)
+            _directPairing.value = false
+        }
+    }
+
+    fun stopDirectPairing() {
+        directPairingJob?.cancel()
+        _directPairing.value = false
+    }
+
+    fun forgetDirectPc() {
+        disconnectAll()
+        settings.setDirectPc("", "")
+    }
+
+    /** The app is on screen again: Android may have withdrawn the Bluetooth mouse meanwhile. */
+    fun onAppVisible() {
+        bluetoothHidManager.initialize()
+        if (!isPaired() && hasDirectPc() && !intentionalDisconnect && settings.autoReconnect.value) bringUpDirect()
+    }
+
+    private fun bringUpDirect(): Boolean {
+        val address = settings.directPcAddress.value
+        if (address.isBlank()) return false
+        if (bluetoothHidManager.isConnected.value) return true
+        bluetoothHidManager.refreshPairedDevices()
+        val device = bluetoothHidManager.pairedDevices.value.firstOrNull { it.address.equals(address, ignoreCase = true) }
+        if (device != null) {
+            bluetoothHidManager.connectToDevice(device)
+        } else if (bluetoothHidManager.bluetoothAdapter?.isEnabled == true) {
+            _linkNotice.value = "${settings.directPcName.value.ifBlank { "The PC" }} is no longer paired with this phone. Pair it again below."
+        }
+        return true
+    }
 
     /** True when the phone should keep itself connected in the background. */
     fun shouldStayConnected(): Boolean =
-        (settings.stayConnected.value && isPaired() && !intentionalDisconnect) || com.btmouse.app.ecosystem.AndroidHub.enabled.value
+        wantsPcLink() || com.btmouse.app.ecosystem.AndroidHub.enabled.value
 
     /**
      * "Stay connected": connect at start, reconnect whenever a network comes back, and
@@ -668,7 +758,7 @@ class ConnectionCoordinator(
      * Returns false when nothing is paired yet, so there was nothing to try.
      */
     private suspend fun bringUpAllLinks(): Boolean {
-        if (!isPaired()) return false
+        if (!isPaired()) return bringUpDirect()
         val bt = bringUpBluetooth()
         val wifi = bringUpWifi()
         val net = bringUpInternet()
@@ -763,13 +853,14 @@ class ConnectionCoordinator(
      * Returns false when there is nothing saved for that link, so the screen can say so.
      */
     fun retryLink(link: Link): Boolean {
-        if (!isPaired()) {
+        val direct = !isPaired() && hasDirectPc() && link == Link.BLUETOOTH
+        if (!isPaired() && !direct) {
             _linkNotice.value = "Scan the QR code in Lanyard for PC first"
             return false
         }
         val canTry = when (link) {
             Link.WIFI -> settings.wifiHost.value.isNotBlank()
-            Link.BLUETOOTH -> findPcBluetoothDevice(settings.pcName.value.trim()) != null
+            Link.BLUETOOTH -> direct || findPcBluetoothDevice(settings.pcName.value.trim()) != null
             Link.INTERNET -> internetIsSetUp()
         }
         if (!canTry) {
@@ -786,7 +877,7 @@ class ConnectionCoordinator(
         scope.launch {
             when (link) {
                 Link.WIFI -> bringUpWifi()
-                Link.BLUETOOTH -> bringUpBluetooth()
+                Link.BLUETOOTH -> if (direct) bringUpDirect() else bringUpBluetooth()
                 Link.INTERNET -> bringUpInternet()
             }
             var waited = 0L
@@ -822,6 +913,7 @@ class ConnectionCoordinator(
 
     fun disconnectAll() {
         intentionalDisconnect = true
+        stopDirectPairing()
         cancelReconnect()
         phoneCameraStreamer.stop()
         CompanionSessionService.stop(context)
@@ -849,7 +941,7 @@ class ConnectionCoordinator(
 
         sessionMonitorJob?.cancel()
         sessionMonitorJob = scope.launch {
-            combine(
+            val sessionState = combine(
                 hasActiveMediaFlow,
                 isConnected,
                 settings.backgroundSessionEnabled,
@@ -857,9 +949,10 @@ class ConnectionCoordinator(
                 com.btmouse.app.ecosystem.Ecosystem.controlledBy
             ) { hasActiveMedia, connected, bgEnabled, stay, _ ->
                 listOf(hasActiveMedia, connected, bgEnabled, stay)
-            }.collect { (hasActiveMedia, connected, bgEnabled, stay) ->
-                val keepAlive = (stay && isPaired() && !intentionalDisconnect) ||
-                    com.btmouse.app.ecosystem.AndroidHub.enabled.value
+            }
+            combine(sessionState, settings.directPcAddress, _directPairing) { state, _, _ -> state }
+                .collect { (hasActiveMedia, connected, bgEnabled, _) ->
+                val keepAlive = shouldStayConnected() || _directPairing.value
                 if ((bgEnabled && hasActiveMedia) || keepAlive) {
                     CompanionSessionService.start(context)
                 } else if (!hasActiveMedia && !connected) {
@@ -912,7 +1005,7 @@ class ConnectionCoordinator(
                 _reconnectStatus.value = "Attempting reconnection ($attempt/${delays.size})..."
 
                 if (!bringUpAllLinks()) {
-                    _reconnectStatus.value = "Auto-reconnect cancelled: pair the PC by scanning its QR code"
+                    _reconnectStatus.value = "Auto-reconnect cancelled: pair the PC on the Connect screen"
                     return@launch
                 }
 
@@ -1018,12 +1111,19 @@ class ConnectionCoordinator(
         }
     }
 
+    /** One step up or down with the keyboard's volume keys, for when there is no PC app to set a level. */
+    fun stepVolume(up: Boolean) = sendMediaKey(
+        if (up) com.btmouse.app.data.HidConstants.CONSUMER_VOLUME_UP else com.btmouse.app.data.HidConstants.CONSUMER_VOLUME_DOWN
+    )
+
     override fun setVolume(volume: Float) {
         currentCompanionConnection.setVolume(volume)
     }
 
     override fun setMute(mute: Boolean) {
-        currentCompanionConnection.setMute(mute)
+        // The mute key only toggles; a plain keyboard can't ask the PC which state it is in.
+        if (directMode.value) sendMediaKey(com.btmouse.app.data.HidConstants.CONSUMER_MUTE)
+        else currentCompanionConnection.setMute(mute)
     }
 
     override fun launchApp(appId: String) {
@@ -1031,6 +1131,13 @@ class ConnectionCoordinator(
     }
 
     override fun systemPower(action: String) {
+        if (directMode.value) {
+            // Win+L is the one power action a plain keyboard can do.
+            if (action == "lock") {
+                sendKeyStroke(com.btmouse.app.data.HidConstants.KEY_L, com.btmouse.app.data.HidConstants.MODIFIER_LEFT_GUI)
+            }
+            return
+        }
         currentCompanionConnection.systemPower(action)
     }
 
@@ -1227,6 +1334,8 @@ class ConnectionCoordinator(
         transportTransitionJob?.cancel()
         sessionMonitorJob?.cancel()
         supervisionJob?.cancel()
+        directPcJob?.cancel()
+        stopDirectPairing()
         phoneCameraStreamer.stop()
         CompanionSessionService.stop(context)
         remoteWanManager.disconnect()

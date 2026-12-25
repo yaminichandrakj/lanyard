@@ -75,13 +75,14 @@ fun ControlTab(
     val media by coordinator.mediaStatus.collectAsState()
     val stats by coordinator.systemStats.collectAsState()
     val connected by coordinator.isConnected.collectAsState()
+    val directMode by coordinator.directMode.collectAsState()
     var lockedPending by remember { mutableStateOf(false) }
     val pcUnlock = rememberPcUnlock(coordinator, notify)
 
     // Keep the play, mute and lock buttons true to the PC while this tab is open.
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, directMode) {
         var tick = 0
-        while (connected) {
+        while (connected && !directMode) {
             coordinator.queryMedia()
             if (tick % 2 == 0) coordinator.querySystemStats()
             tick++
@@ -160,14 +161,16 @@ fun ControlTab(
         MouseButtonsBar(hapticsEnabled = haptics, onButtonChange = { coordinator.sendMouseButton(it) })
 
         // Each action shows what the PC is doing now and lights up when it is on.
-        val playing = media.status.equals("Playing", ignoreCase = true)
-        val locked = lockedPending || stats?.locked == true
+        // A plain Bluetooth mouse can't ask, so then they are simple keys with no state.
+        val playing = !directMode && media.status.equals("Playing", ignoreCase = true)
+        val muted = !directMode && media.isMuted
+        val locked = !directMode && (lockedPending || stats?.locked == true)
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionTile(
                 if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                 when {
                     playing -> "Pause"
-                    media.hasMedia -> "Play"
+                    media.hasMedia && !directMode -> "Play"
                     else -> "Play/Pause"
                 },
                 { coordinator.sendMediaToggle() },
@@ -175,11 +178,11 @@ fun ControlTab(
                 style = if (playing) PillStyle.Selected else PillStyle.Quiet
             )
             ActionTile(
-                if (media.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                if (media.isMuted) "Muted" else "Mute PC",
+                if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                if (muted) "Muted" else "Mute PC",
                 { coordinator.setMute(!media.isMuted) },
                 Modifier.weight(1f),
-                style = if (media.isMuted) PillStyle.Danger else PillStyle.Quiet
+                style = if (muted) PillStyle.Danger else PillStyle.Quiet
             )
             ActionTile(
                 if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
@@ -189,7 +192,7 @@ fun ControlTab(
                         pcUnlock.start()
                     } else {
                         coordinator.systemPower("lock")
-                        lockedPending = true
+                        lockedPending = !directMode
                         notify("Locking your PC")
                     }
                 },

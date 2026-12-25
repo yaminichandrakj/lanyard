@@ -90,6 +90,7 @@ import com.btmouse.app.ecosystem.LiveStream
 import com.btmouse.app.ecosystem.PeerDevice
 import com.btmouse.app.ui.screens.KeyboardTab
 import com.btmouse.app.ui.screens.MediaTab
+import com.btmouse.app.ui.screens.NeedsPcApp
 import com.btmouse.app.ui.screens.PcTab
 import com.btmouse.app.ui.screens.QuickAppsSheet
 import com.btmouse.app.ui.screens.RecordingsSheet
@@ -149,6 +150,7 @@ fun MainScreen(
     val reconnectStatus by coordinator.reconnectStatus.collectAsState()
     val deviceName by coordinator.connectedDeviceName.collectAsState()
     val savedPcName by settings.pcName.collectAsState()
+    val directMode by coordinator.directMode.collectAsState()
     val current = Tab.entries[tab]
 
     LaunchedEffect(updateManager) {
@@ -172,7 +174,7 @@ fun MainScreen(
     }
 
     // One poller feeds every screen view, so the PC is asked once however many panels show it.
-    val screenWanted = overlay == null && (
+    val screenWanted = overlay == null && !directMode && (
         screenFullscreen ||
             (previewOn && (current == Tab.Control || current == Tab.Keyboard)) ||
             (slides && current == Tab.Media)
@@ -202,7 +204,7 @@ fun MainScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (current == Tab.Control || current == Tab.Keyboard) {
+                if (!directMode && (current == Tab.Control || current == Tab.Keyboard)) {
                     HeaderPill(
                         text = "Screen",
                         icon = Icons.Default.DesktopWindows,
@@ -239,14 +241,14 @@ fun MainScreen(
                 Crossfade(targetState = current, animationSpec = tween(160), label = "tab") { shown ->
                     when (shown) {
                         Tab.Control -> ControlTab(
-                            coordinator, airMouseManager, settings, previewOn, screenZoom,
+                            coordinator, airMouseManager, settings, previewOn && !directMode, screenZoom,
                             onScreenFullscreen = { screenFullscreen = true },
                             notify = notify
                         )
-                        Tab.Keyboard -> KeyboardTab(coordinator, settings, previewOn, screenZoom, { screenFullscreen = true }, notify)
-                        Tab.Cameras -> CamerasTab(coordinator) { sheet = Sheet.Recordings }
+                        Tab.Keyboard -> KeyboardTab(coordinator, settings, previewOn && !directMode, screenZoom, { screenFullscreen = true }, notify)
+                        Tab.Cameras -> if (directMode) NeedsPcApp("Cameras need") { overlay = Overlay.Connect } else CamerasTab(coordinator) { sheet = Sheet.Recordings }
                         Tab.Media -> MediaTab(coordinator, settings, slides, { slides = it }, screenZoom) { screenFullscreen = true }
-                        Tab.Pc -> PcTab(
+                        Tab.Pc -> if (directMode) NeedsPcApp("This tab needs") { overlay = Overlay.Connect } else PcTab(
                             coordinator, settings,
                             onOpenTasks = { sheet = Sheet.Tasks },
                             onEditApps = { sheet = Sheet.Apps },
