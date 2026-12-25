@@ -55,7 +55,7 @@ jobs:
 
       - name: Check device-group crypto matches the PC
         # GroupCryptoTest reads pc_server/group_vectors.json (copied into the test resources).
-        run: ./gradlew testDebugUnitTest --tests "com.btmouse.app.ecosystem.GroupCryptoTest" --tests "com.btmouse.app.connection.InternetInfoTest" --tests "com.btmouse.app.connection.HidMouseReportsTest" --stacktrace
+        run: ./gradlew testDebugUnitTest --tests "com.btmouse.app.ecosystem.GroupCryptoTest" --tests "com.btmouse.app.connection.InternetInfoTest" --tests "com.btmouse.app.data.ReleaseFeedTest" --tests "com.btmouse.app.connection.HidMouseReportsTest" --stacktrace
 
       - name: Restore Release Keystore
         # Secrets are not given to pull requests from forks; those build with the debug key.
