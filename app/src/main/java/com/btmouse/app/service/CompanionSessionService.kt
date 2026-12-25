@@ -258,6 +258,9 @@ class CompanionSessionService : Service() {
 
         val controller = com.btmouse.app.ecosystem.Ecosystem.controlledBy.value
         val connected = coord?.isConnected?.value == true
+        val direct = coord?.directMode?.value == true
+        val pairingDirect = coord?.directPairing?.value == true
+        val waitingForDirect = coord != null && coord.hasDirectPc() && !coord.hasPairedPc()
         val statusText = when {
             controller != null -> "$controller is using its keyboard and mouse here"
             com.btmouse.app.ecosystem.ScreenShare.active.value -> "Sharing this screen with your devices"
@@ -265,8 +268,10 @@ class CompanionSessionService : Service() {
             isAudioActive && isPcCameraActive -> "PC Camera feed & Live Audio active"
             isAudioActive -> "Live Audio active"
             isPcCameraActive -> "PC Camera stream active"
+            direct -> "Working as a Bluetooth mouse and keyboard"
             connected -> "Connected · clipboard and files ready"
-            coord?.settings?.serverPin?.value?.length == 6 -> "Waiting for your PC · reconnects on its own"
+            pairingDirect -> "Add this phone from the Bluetooth settings on your PC"
+            waitingForDirect || coord?.settings?.serverPin?.value?.length == 6 -> "Waiting for your PC · reconnects on its own"
             else -> "Phones and tablets on this Wi-Fi can reach this one"
         }
 
@@ -275,6 +280,8 @@ class CompanionSessionService : Service() {
             .setContentTitle(
                 when {
                     connected -> "Connected to $deviceName"
+                    pairingDirect -> "Ready to pair with your PC"
+                    waitingForDirect -> "Staying connected to ${coord?.settings?.directPcName?.value.orEmpty().ifBlank { "your PC" }}"
                     coord?.settings?.serverPin?.value?.length == 6 ->
                         "Staying connected to ${coord.settings.pcName.value.ifBlank { "your PC" }}"
                     else -> "Lanyard is ready for your devices"

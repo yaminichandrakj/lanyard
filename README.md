@@ -17,6 +17,8 @@
 * **Mode A: Native Bluetooth HID (Zero PC Software Needed!)**
   * Emulates a genuine, 100% standard Bluetooth Composite HID peripheral (Keyboard + Mouse + Consumer Controls) using Android's native `BluetoothHidDevice` API.
   * Pairs directly with Windows, Mac, or Linux through standard OS Bluetooth settings. **No companion app, server, or driver required on the PC!**
+  * To set it up: Connect › **Use without the PC app** › **Pair over Bluetooth**, then add the phone from the computer's Bluetooth settings. It reconnects by itself afterwards.
+  * Works: trackpad, air mouse, keyboard, media and volume keys, slides, and locking a Windows PC. Everything else needs Lanyard for PC. The phone must support Android's Bluetooth HID device profile; most do.
 * **Mode B: Bluetooth RFCOMM or Wi-Fi Companion Mode**
   * Uses the PC companion for authenticated input, media state, installed apps, process controls, PC stats, and supported camera/audio features.
   * Wi-Fi uses UDP for low-latency input and automatic local discovery; enter the pairing PIN shown by the companion.

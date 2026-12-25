@@ -81,6 +81,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::connectionCoordinator.isInitialized) connectionCoordinator.onAppVisible()
         if (::updateManager.isInitialized) updateManager.onHostResumed()
     }
 

@@ -104,8 +104,9 @@ private fun clock(seconds: Float): String {
 private fun androidx.compose.foundation.layout.ColumnScope.NowPlaying(coordinator: ConnectionCoordinator) {
     val media by coordinator.mediaStatus.collectAsState()
     val connected by coordinator.isConnected.collectAsState()
-    LaunchedEffect(connected, media.title) {
-        while (connected) {
+    val directMode by coordinator.directMode.collectAsState()
+    LaunchedEffect(connected, directMode, media.title) {
+        while (connected && !directMode) {
             coordinator.queryMedia(includePreview = media.hasMedia && media.artworkBase64.isBlank())
             delay(1000)
         }
@@ -128,11 +129,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.NowPlaying(coordinato
     }
     Column(Modifier.padding(top = 10.dp, start = 4.dp, end = 4.dp)) {
         Text(
-            if (!connected) "Not connected" else media.playerName.ifBlank { "Playing on PC" },
+            if (!connected) "Not connected" else if (directMode) "Bluetooth media keys" else media.playerName.ifBlank { "Playing on PC" },
             color = OnInkMuted, fontSize = 14.sp
         )
         Text(
-            if (media.hasMedia) media.title.ifBlank { "Unknown title" } else "Nothing is playing",
+            if (media.hasMedia) media.title.ifBlank { "Unknown title" } else if (directMode) "Ready" else "Nothing is playing",
             color = OnInk, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
         if (media.artist.isNotBlank()) Text(media.artist, color = OnInkSoft, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -161,6 +162,15 @@ private fun androidx.compose.foundation.layout.ColumnScope.NowPlaying(coordinato
         RoundIconButton(Icons.Default.SkipNext, "Next track", { coordinator.sendMediaNext() }, style = PillStyle.Quiet, size = 56.dp, iconSize = 30.dp)
     }
     Spacer(Modifier.weight(1f))
+    if (directMode) {
+        // Without the PC app there is no level to show, only the keyboard's volume keys.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton("Volume −", { coordinator.stepVolume(up = false) }, Modifier.weight(1f), height = 56.dp)
+            PillButton("Mute", { coordinator.setMute(true) }, Modifier.weight(1f), height = 56.dp)
+            PillButton("Volume +", { coordinator.stepVolume(up = true) }, Modifier.weight(1f), height = 56.dp)
+        }
+        return
+    }
     Row(
         Modifier.fillMaxWidth().height(56.dp).clip(CircleShape).background(Control).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -207,7 +217,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.SlidesPanel(
 
     fun key(code: Byte) = coordinator.sendKeyStroke(code, 0)
 
-    ScreenPreviewPanel(coordinator, screenZoom, onScreenFullscreen)
+    val directMode by coordinator.directMode.collectAsState()
+    if (!directMode) ScreenPreviewPanel(coordinator, screenZoom, onScreenFullscreen)
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.Bottom) {
         Text("Slide $slide", color = OnInk, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         Text(if (startedAt > 0L) clock(elapsed) else "Not started", color = OnInkMuted, fontSize = 15.sp)
